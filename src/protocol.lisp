@@ -103,6 +103,11 @@
 (defgeneric compact-journal (journal task)
   (:documentation "Append a JOURNAL-SNAPSHOT and drop events before it."))
 
+(defgeneric delete-task-events (journal task)
+  (:documentation "Remove every event of TASK (a durable task or a task id)
+    from JOURNAL; TASK is then unknown to JOURNAL-TASK-IDS. Idempotent.
+    → the number of events removed."))
+
 (defgeneric journal-redaction-policy (journal)
   (:method (journal) (declare (ignore journal)) *redaction-policy*))
 

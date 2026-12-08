@@ -208,6 +208,12 @@
 (defmethod journal-events ((journal in-memory-journal) task)
   (copy-list (gethash (%task-id task) (in-memory-journal-table journal))))
 
+(defmethod delete-task-events ((journal in-memory-journal) task)
+  (let* ((id (%task-id task))
+         (n (length (gethash id (in-memory-journal-table journal)))))
+    (remhash id (in-memory-journal-table journal))
+    n))
+
 (defmethod journal-task-ids ((journal in-memory-journal))
   (let ((ids '()))
     (maphash (lambda (k v)

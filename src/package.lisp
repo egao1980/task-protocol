@@ -147,6 +147,7 @@
            #:journal-hash
            #:apply-event
            #:compact-journal
+           #:delete-task-events
 
            #:with-durable-task
            #:with-durable-step
@@ -246,6 +247,8 @@
            #:job-queue
            #:job-queue-p
            #:job-queue-journal
+           #:remove-job
+           #:purge-jobs
            #:in-memory-job-queue
            #:in-memory-job-queue-p
            #:make-in-memory-job-queue

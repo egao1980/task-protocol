@@ -81,6 +81,7 @@ generic functions later.
 | Job | `job` snapshot: `job-id` `job-kind` `job-payload` `job-priority` `job-resource-class` `job-state` (`:queued :running :completed :failed :canceled`) `job-submitted-at` `job-started-at` `job-finished-at` `job-updated-at` `job-result` `job-failure` `job-worker-id` `job-lease-until` `job-attempts` `job-cancel-requested` |
 | Client | `submit-job` → id · `job-status` · `list-jobs` (`:state` `:kind` `:resource-class`) · `cancel-job` (`:reason` `:force`) · `cancel-requested-p` |
 | Worker | `claim-job` (`:kinds` `:lease-seconds`) · `heartbeat-job` · `complete-job` · `fail-job` · `acknowledge-cancel` · `expire-job-leases` |
+| Retention (0.4.0) | `remove-job` (terminal jobs; `job-state-error` `:remove` otherwise) · `purge-jobs` (`:before` `:state` `:kind`) → count · journal: `delete-task-events` |
 | Admission | `define-resource-class` (name, limit ≥ 0) · `find-resource-class` · `list-resource-classes` · `resource-class-usage` |
 | Progress | `report-job-progress` (`:phase` `:fraction` 0–1 `:message`) · `append-job-event` · `job-events` (`:after-seq`) · `subscribe-job-events` (`:after-seq`) · `unsubscribe-job-events` |
 | Events | `job-transition` (from, to, worker, reason) and `job-progress`, journaled under the job id, round-trip through `event-plist` / `encode-event` like every other event; `*schema-version*` is `"0.3.0"` |
@@ -109,6 +110,11 @@ Semantics in short (full text in `src/jobs.lisp`):
 - **Subscription.** Replay of seq > `after-seq`, then live, in seq order,
   each event once, no gaps, also under concurrent appends. A reconnecting
   client passes the last seq it saw (SSE `Last-Event-ID`).
+- **Retention (0.4.0).** A job stays until `remove-job` or a `purge-jobs`
+  sweep removes it: terminal jobs only, with payload, result, failure and
+  events; its subscriptions end. Live jobs and class usage are untouched;
+  ids are never reused.
+  ([#9](https://github.com/egao1980/task-protocol/issues/9))
 - **Conditions.** `job-error` (a `task-error`) → `job-not-found`
   (`use-value`), `job-state-error` (`continue`) → `job-lease-lost`,
   `unknown-resource-class` (`use-value`, re-checked), `job-progress-error`
@@ -134,6 +140,7 @@ the tests use `bordeaux-threads`, already in the test graph through Rove.
 | `tests/job-admission-test.lisp` | contract |
 | `tests/job-progress-test.lisp` | contract |
 | `tests/job-conditions-test.lisp` | contract |
+| `tests/job-retention-test.lisp` | 0.4.0 |
 
 The job state machine is one data table behind
 `job-transition-allowed-p`, kept minimal so it can move to the logic
