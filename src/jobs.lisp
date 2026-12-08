@@ -74,6 +74,14 @@
 ;;; that is not :running they signal JOB-STATE-ERROR; on a :running job
 ;;; held by another worker they signal JOB-LEASE-LOST.
 ;;;
+;;; Retention
+;;; ---------
+;;; A queue keeps every job until it is removed: REMOVE-JOB (one job) or
+;;; PURGE-JOBS (a sweep). Only terminal jobs are removed, with payload,
+;;; result, failure and every journaled event (DELETE-TASK-EVENTS); their
+;;; subscriptions end. Removal journals nothing, changes no resource class
+;;; usage (a terminal job holds no slot) and never frees an id for reuse.
+;;;
 ;;; Time
 ;;; ----
 ;;; Every operation that changes or reads time takes :NOW (universal time,
@@ -194,12 +202,6 @@
 (defun job-queue-p (x)
   (typep x 'job-queue))
 
-(defun %job-pending (name)
-  "The stub of every 0.3.0 operation not implemented yet."
-  (error 'task-error
-         :message (format nil "task-protocol 0.3.0: ~(~a~) is not implemented yet"
-                          name)))
-
 ;;; Resource class generic functions
 
 (defgeneric define-resource-class (queue name &key limit)
@@ -263,6 +265,25 @@
     :completed / :failed → JOB-STATE-ERROR (operation :cancel) with a
     CONTINUE restart: no change, return the snapshot.
     Unknown id → JOB-NOT-FOUND with USE-VALUE (the value is returned)."))
+
+(defgeneric remove-job (queue job-id)
+  (:documentation
+   "Remove the terminal (:completed, :failed or :canceled) job JOB-ID with
+    its payload, result, failure and events (see Retention). Its
+    subscriptions end (JOB-SUBSCRIPTION-ACTIVE-P becomes NIL); afterwards
+    JOB-STATUS, JOB-EVENTS and the rest signal JOB-NOT-FOUND and LIST-JOBS
+    omits it. → the job's last snapshot.
+    :queued or :running → JOB-STATE-ERROR (operation :remove) with a
+    CONTINUE restart: nothing changes, → NIL.
+    Unknown id → JOB-NOT-FOUND with USE-VALUE (the value is returned)."))
+
+(defgeneric purge-jobs (queue &key before state kind)
+  (:documentation
+   "Remove (as REMOVE-JOB) every terminal job whose FINISHED-AT < BEFORE
+    (universal time; NIL = any), whose state is STATE (a state keyword or
+    a list of them; NIL = any terminal state) and whose KIND is KIND
+    (EQUAL; NIL = any). Live jobs are never removed, whatever the filter.
+    Atomic: one sweep. → the number of jobs removed."))
 
 (defgeneric cancel-requested-p (queue job-id)
   (:documentation

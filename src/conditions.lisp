@@ -70,7 +70,7 @@
    (operation :initarg :operation :reader job-state-error-operation
               :initform nil
               :documentation "Keyword: :cancel :complete :fail :heartbeat
-               :acknowledge-cancel :progress."))
+               :acknowledge-cancel :progress :remove."))
   (:report (lambda (c s)
              (format s "job ~s is ~s; ~(~a~) is not allowed~@[: ~a~]"
                      (job-error-job-id c)

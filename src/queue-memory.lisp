@@ -256,6 +256,59 @@
     (or (job-cancel-requested rec)
         (eq (job-state rec) :canceled))))
 
+(defun %compact-order (queue)
+  "Drop from the order vector, in place, every record no longer in the
+   job table, keeping submission order (call with QUEUE's lock held)."
+  (let ((order (%job-order queue))
+        (table (%job-table queue))
+        (kept 0))
+    (loop for rec across order
+          when (eq rec (gethash (job-id rec) table))
+            do (setf (aref order kept) rec)
+               (incf kept))
+    (setf (fill-pointer order) kept)))
+
+(defun %remove-record (queue rec)
+  "Drop REC (a terminal record) with its events and subscriptions; the
+   caller then runs %COMPACT-ORDER (call with QUEUE's lock held)."
+  (let ((id (job-id rec)))
+    (dolist (sub (gethash id (%job-subscriptions queue)))
+      (setf (job-subscription-active-p sub) nil))
+    (remhash id (%job-subscriptions queue))
+    (remhash id (%job-table queue))
+    (delete-task-events (job-queue-journal queue) id)))
+
+(defmethod remove-job ((queue in-memory-job-queue) job-id)
+  (%with-job (rec queue job-id)
+    (if (job-terminal-state-p (job-state rec))
+        (let ((snapshot (%copy-job rec)))
+          (%remove-record queue rec)
+          (%compact-order queue)
+          snapshot)
+        (restart-case (error 'job-state-error :job-id job-id
+                                              :state (job-state rec)
+                                              :operation :remove)
+          (continue ()
+            :report "Leave the job in the queue."
+            nil)))))
+
+(defmethod purge-jobs ((queue in-memory-job-queue) &key before state kind)
+  (%with-queue-lock ((%job-queue-lock queue))
+    (let ((doomed (loop for rec across (%job-order queue)
+                        when (and (job-terminal-state-p (job-state rec))
+                                  (or (null before)
+                                      (< (job-finished-at rec) before))
+                                  (or (null state)
+                                      (if (listp state)
+                                          (member (job-state rec) state)
+                                          (eq (job-state rec) state)))
+                                  (or (null kind) (equal (job-kind rec) kind)))
+                          collect rec)))
+      (dolist (rec doomed)
+        (%remove-record queue rec))
+      (%compact-order queue)
+      (length doomed))))
+
 ;;; Worker operations
 
 (defmethod claim-job ((queue in-memory-job-queue) worker-id
