@@ -195,6 +195,20 @@
       (ok (= 15 min))
       (ok (= 3 hour)))))
 
+(deftest datetime-schedule-next-fire
+  ;; A datetime-protocol schedule fires at UTC midnight of its next date.
+  (let* ((t0 (encode-universal-time 0 10 3 1 1 2024 0))
+         (spec (datetime-protocol:daily))
+         (next (task-protocol:compute-next-fire spec t0)))
+    (ok (= (encode-universal-time 0 0 0 2 1 2024 0) next))))
+
+(deftest datetime-weekly-next-fire
+  ;; 2024-01-01 is a Monday; the next Friday is 2024-01-05.
+  (let* ((t0 (encode-universal-time 0 0 12 1 1 2024 0))
+         (spec (datetime-protocol:weekly :on :friday))
+         (next (task-protocol:compute-next-fire spec t0)))
+    (ok (= (encode-universal-time 0 0 0 5 1 2024 0) next))))
+
 (deftest package-nickname
   (ok (eq (find-package '#:task-protocol)
           (find-package '#:stack-task))))
