@@ -629,38 +629,35 @@
     (setf (durable-task-status task) :waiting)
     task))
 
+(defconstant +universal-unix-offset+ 2208988800
+  "Seconds from 1900-01-01 (universal time) to 1970-01-01 (Unix time).")
+
+(defun %universal-moment (ut)
+  "UTC wall-clock moment of universal time UT."
+  (datetime-protocol:zoned-moment-moment
+   (datetime-protocol:instant-in-zone
+    (datetime-protocol:make-instant (- ut +universal-unix-offset+))
+    datetime-protocol:+utc+)))
+
+(defun %moment-universal (moment)
+  (+ +universal-unix-offset+
+     (datetime-protocol:instant-seconds
+      (datetime-protocol:zoned-moment-to-instant
+       (datetime-protocol:moment-in-zone moment datetime-protocol:+utc+)))))
+
 (defun %datetime-next-fire (spec last-fire)
-  (let ((pkg (find-package '#:datetime-protocol)))
-    (when pkg
-      (let ((schedulep (find-symbol "SCHEDULEP" pkg))
-            (next (find-symbol "NEXT-OCCURRENCE" pkg))
-            (datep (find-symbol "DATEP" pkg))
-            (date-year (find-symbol "DATE-YEAR" pkg))
-            (date-month (find-symbol "DATE-MONTH" pkg))
-            (date-day (find-symbol "DATE-DAY" pkg))
-            (momentp (find-symbol "MOMENTP" pkg))
-            (moment-date (find-symbol "MOMENT-DATE" pkg))
-            (instantp (find-symbol "INSTANTP" pkg))
-            (instant-seconds (find-symbol "INSTANT-SECONDS" pkg)))
-        (when (and schedulep next (funcall schedulep spec))
-          (let ((occ (funcall next spec last-fire)))
-            (cond
-              ((and instantp instant-seconds (funcall instantp occ))
-               (+ 2208988800 (funcall instant-seconds occ)))
-              ((and momentp moment-date datep date-year
-                    (funcall momentp occ))
-               (let ((d (funcall moment-date occ)))
-                 (encode-universal-time 0 0 0
-                                        (funcall date-day d)
-                                        (funcall date-month d)
-                                        (funcall date-year d))))
-              ((and datep date-year (funcall datep occ))
-               (encode-universal-time 0 0 0
-                                      (funcall date-day occ)
-                                      (funcall date-month occ)
-                                      (funcall date-year occ)))
-              ((integerp occ) occ)
-              (t nil))))))))
+  "Next fire of datetime-protocol schedule SPEC after LAST-FIRE, in universal
+   time. Dates fire at UTC midnight, like the cron matcher (UTC). NIL when
+   the schedule has no further occurrence."
+  (let ((occ (datetime-protocol:next-occurrence spec (%universal-moment last-fire))))
+    (etypecase occ
+      (null nil)
+      (datetime-protocol:instant
+       (+ +universal-unix-offset+ (datetime-protocol:instant-seconds occ)))
+      (datetime-protocol:moment (%moment-universal occ))
+      (datetime-protocol:date
+       (%moment-universal (datetime-protocol:make-moment occ)))
+      (integer occ))))
 
 (defun %normalize-dow (spec)
   (typecase spec
@@ -690,11 +687,14 @@
 
 (defun compute-next-fire (spec last-fire)
   "Next fire time from cron-like SPEC plist, a function of last-fire, or a
-   datetime-protocol schedule (soft-used when that system is loaded)."
+   datetime-protocol schedule."
   (cond
     ((functionp spec)
      (funcall spec last-fire))
-    ((%datetime-next-fire spec last-fire))
+    ((datetime-protocol:schedulep spec)
+     (or (%datetime-next-fire spec last-fire)
+         (error 'task-error
+                :message "schedule has no further occurrence")))
     ((listp spec)
      (loop for ut from (+ last-fire 60)
              below (+ last-fire (* 366 24 60 60)) by 60

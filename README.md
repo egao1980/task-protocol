@@ -7,7 +7,7 @@ Lispy **CLOS** durable-task journal for [cl-stack](https://github.com/egao1980/c
 | `task-protocol` (`stack-task`) | Protocol + in-memory journal | this repo |
 | `task-backend-sql` | SQL journal + worker leases | [`egao1980/task-backend-sql`](https://github.com/egao1980/task-backend-sql) |
 
-Core `:depends-on ()`. Events serialize as a **versioned envelope** (`:schema-version` + `:codec`). The default codec is **`:sexp-plist`**. Consumers **register decoders** (`register-event-codec`); `decode-event` never guesses a vector as a plist. Built-in `:json-object` maps hash-table → object, vector → array (json-protocol Lisp shape). `serdes-protocol` / `json-protocol` / `datetime-protocol` are soft-used when already loaded — not hard deps.
+Core `:depends-on ("datetime-protocol")`. Events serialize as a **versioned envelope** (`:schema-version` + `:codec`). The default codec is **`:sexp-plist`**. Consumers **register decoders** (`register-event-codec`); `decode-event` never guesses a vector as a plist. Built-in `:json-object` maps hash-table → object, vector → array (json-protocol Lisp shape). `serdes-protocol` / `json-protocol` are soft-used when already loaded. `compute-next-fire` takes a datetime-protocol schedule (dates fire at UTC midnight) as well as a cron plist or a function.
 
 ```lisp
 (asdf:load-system "task-protocol")
@@ -123,7 +123,7 @@ Semantics in short (full text in `src/jobs.lisp`):
   failing subscriber callback signals in the appender inside a `continue`
   restart that skips that delivery.
 
-Core still has `:depends-on ()`. The in-memory queue locks with the
+Core depends only on `datetime-protocol` (no deps of its own). The in-memory queue locks with the
 implementation's own recursive mutex (`src/lock.lisp`, SBCL / ECL / CCL);
 the tests use `bordeaux-threads`, already in the test graph through Rove.
 
