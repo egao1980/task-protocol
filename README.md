@@ -146,6 +146,64 @@ The job state machine is one data table behind
 `job-transition-allowed-p`, kept minimal so it can move to the logic
 family (`logic-protocol`) later.
 
+## 0.5.0: task queue (`task-protocol/queue`, Celery / RQ role)
+
+`deftask` + `delay` / `apply-async` over any `mq-protocol` broker (AMQP,
+Kafka, in-memory), workers, retries with backoff, ETA / countdown,
+results in a `cache-protocol` store. Package `task-protocol/queue`,
+nickname `stack-task-queue`. Issue [#12](https://github.com/egao1980/task-protocol/issues/12).
+
+```lisp
+(asdf:load-system "task-protocol/queue")
+
+(stack-task-queue:deftask (add :max-retries 5 :retry-backoff 2) (x y)
+  (+ x y))
+
+(setf stack-task-queue:*task-app*
+      (stack-task-queue:make-task-app
+       :broker (stack-mq:make-in-memory-mq-backend)      ; or an AMQP backend
+       :result-store (stack-cache:make-in-memory-ttl-cache)))
+
+(let ((r (stack-task-queue:delay 'add 2 3)))            ; producer
+  (stack-task-queue:worker-step (stack-task-queue:make-task-worker)) ; worker
+  (stack-task-queue:result-get r :timeout 10))          ; → 5
+```
+
+| Role | API |
+|------|-----|
+| Tasks | `deftask` (`(name &key name queue max-retries default-retry-delay retry-backoff retry-backoff-max retry-jitter autoretry-for acks-late ignore-result track-started)`) · `register-task` · `find-task` · `list-tasks` · `unregister-task` |
+| App | `make-task-app` (`:broker` `:result-store` `:default-queue` "celery" `:result-expires` 86400 `:body-encoder` `:body-decoder`) · `*task-app*` |
+| Send | `delay` · `apply-async` (`:countdown` `:eta` `:expires` `:queue` `:task-id` `:now`) → `async-result`; a string name not registered here is sent as is (`send_task`) |
+| Result | `result-state` (`:pending :started :retry :success :failure :revoked`) · `result-get` (`:timeout` `:interval` `:propagate`) · `result-meta` · `result-ready-p` · `forget-result` |
+| Worker | `make-task-worker` (`:queues`) · `worker-step` (`:now` `:prefetch` `:timeout`) · `run-worker` · `worker-held-count` |
+| In a task | `retry-task` (`:countdown` `:eta` `:max-retries` `:condition`) · `current-task-id` · `current-task-retries` |
+
+Semantics follow the Celery defaults:
+
+- **Acks.** Acked before the run. `:acks-late t`: acked after the run;
+  a run that unwinds unfinished (worker lost) nacks with requeue.
+- **ETA.** A message not due is held by the worker, unacked, and runs on
+  the first `worker-step` at or after its ETA. Expired → `:revoked`.
+- **Retries.** `retry-task` or an error in `:autoretry-for` sends the
+  call again (same id, retries + 1). Countdown: explicit, else
+  `min(retry-backoff-max, factor·2^n)` (full jitter by default), else
+  `default-retry-delay` (180 s). Past `max-retries` (3) the task fails.
+- **Results.** `"task-meta-<id>"` in the store, TTL `result-expires`.
+  Failures keep the condition type and report; `result-get` signals
+  `remote-task-error` (`use-value`).
+- **Wire.** Body = one readable s-expression (standard syntax, read
+  with `*read-eval*` nil), UTF-8. Swap with `:body-encoder` / `:body-decoder`.
+- **Conditions.** `task-queue-error` (a `task-error`) → `unregistered-task`
+  (`use-value`), `task-message-error` (`:cause`), `remote-task-error`,
+  `task-result-timeout` (also `task-timeout`; `use-value`, `retry`),
+  `result-store-missing`, `max-retries-exceeded`. A message a worker
+  cannot run WARNs `bad-task-message` (restarts `requeue-message`,
+  `reject-message`); unhandled, it is rejected.
+
+Tests: `tests/queue-test.lisp` (in-memory broker); `tests/queue-live-test.lisp`
+(system `task-protocol/queue-live-tests`, RabbitMQ through `mq-backend-amqp`,
+the `live-rabbitmq` CI job).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
