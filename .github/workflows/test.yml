@@ -18,3 +18,70 @@ jobs:
       packages: read
     with:
       lisp: ecl
+
+  # tests/queue-live-test.lisp (task-protocol/queue-live-tests) skips
+  # without a broker. This job runs it against a real RabbitMQ and fails
+  # if it skipped.
+  live-rabbitmq:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+      packages: read
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      MQ_AMQP_TEST_HOST: 127.0.0.1
+      MQ_AMQP_TEST_PORT: "15673"
+      MQ_AMQP_TEST_USER: guest
+      MQ_AMQP_TEST_PASSWORD: guest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Start RabbitMQ (5672 → 15673)
+        run: |
+          set -euo pipefail
+          printf 'loopback_users.guest = false\nlisteners.tcp.default = 5672\n' > "$RUNNER_TEMP/rabbitmq.conf"
+          docker run -d --name rabbitmq -p 15673:5672 \
+            -v "$RUNNER_TEMP/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro" rabbitmq:3
+
+      - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
+        id: lisp
+
+      - uses: egao1980/cl-repository/.github/actions/ci@main
+        with:
+          phase: install
+          system: task-protocol/queue-live-tests
+
+      - name: Wait for RabbitMQ
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            docker exec rabbitmq rabbitmq-diagnostics -q check_port_listener 5672 >/dev/null 2>&1 && break
+            [[ $i == 60 ]] && { docker logs rabbitmq | tail -80; echo "::error::RabbitMQ not ready"; exit 1; }
+            sleep 2
+          done
+          timeout 5 bash -c '</dev/tcp/127.0.0.1/15673'
+
+      - name: cl-repo test (live)
+        env:
+          CLIENT_DIR: ${{ steps.lisp.outputs.client-dir }}
+        run: |
+          set -o pipefail
+          sh "${CLIENT_DIR%/}/roswell/cl-repo" test task-protocol/queue-live-tests 2>&1 | tee "$RUNNER_TEMP/test.log"
+
+      - name: No live test skipped
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/test.log"
+          [[ -s "$log" ]] || { echo "::error::no test transcript"; exit 1; }
+          if sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -n 'no RabbitMQ at'; then
+            echo "::error::live tests skipped"
+            exit 1
+          fi
+
+      - name: Broker log
+        if: failure()
+        run: docker logs rabbitmq 2>&1 | tail -100
