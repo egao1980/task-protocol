@@ -1,7 +1,7 @@
 (defsystem "task-protocol"
   :version "0.5.0"
   :description "CLOS durable-task journal protocol for cl-stack (Temporal-shaped, not a DSL)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("datetime-protocol")
   :properties (:cl-repo
@@ -22,7 +22,7 @@
 (defsystem "task-protocol/telemetry"
   :version "0.5.0"
   :description "Span events for durable-task steps and timers"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("task-protocol" "telemetry-protocol")
   :serial t
@@ -34,7 +34,7 @@
 (defsystem "task-protocol/queue"
   :version "0.5.0"
   :description "Task-queue layer (Celery / RQ role): deftask, delay / apply-async over mq-protocol, workers, retries, ETA, results on cache-protocol"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("task-protocol" "mq-protocol" "cache-protocol" "encoding-protocol")
   :serial t
