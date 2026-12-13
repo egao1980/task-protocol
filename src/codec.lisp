@@ -148,11 +148,13 @@
   (cond
     ((hash-table-p value)
      (let ((out '()))
+       ;; Keep the table's iteration order (insertion order where the
+       ;; implementation keeps one) so a plist comes back as it went in.
        (maphash (lambda (k v)
-                  (push (%preserve-json-value v) out)
-                  (push (%keywordize-key k) out))
+                  (push (%keywordize-key k) out)
+                  (push (%preserve-json-value v) out))
                 value)
-       out))
+       (nreverse out)))
     ((and (vectorp value) (not (stringp value)))
      (map 'vector #'%preserve-json-value value))
     ((consp value)

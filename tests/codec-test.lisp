@@ -1,5 +1,11 @@
 (in-package #:task-protocol/tests)
 
+(defmacro %without-serdes-backend (&body body)
+  "Run BODY with a serdes format that has no backend registered."
+  `(let ((serdes-protocol:*serdes-format* :task-protocol-test-no-backend)
+         (serdes-protocol:*serdes-backend* nil))
+     ,@body))
+
 (defun %payload-equal (a b)
   "Structural equality that distinguishes JSON arrays (vectors) from
    objects (keyword plists / hash-tables)."

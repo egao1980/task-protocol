@@ -1,9 +1,9 @@
 (defsystem "task-protocol"
-  :version "0.5.0"
+  :version "0.5.1"
   :description "CLOS durable-task journal protocol for cl-stack (Temporal-shaped, not a DSL)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("datetime-protocol")
+  :depends-on ("datetime-protocol" (:version "serdes-protocol" "0.4.0"))
   :properties (:cl-repo
                (:ci (:with ("task-protocol/telemetry" "task-protocol/queue"))))
   :serial t
@@ -20,7 +20,7 @@
   :in-order-to ((test-op (test-op "task-protocol/tests"))))
 
 (defsystem "task-protocol/telemetry"
-  :version "0.5.0"
+  :version "0.5.1"
   :description "Span events for durable-task steps and timers"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -32,7 +32,7 @@
   :in-order-to ((test-op (test-op "task-protocol/tests"))))
 
 (defsystem "task-protocol/queue"
-  :version "0.5.0"
+  :version "0.5.1"
   :description "Task-queue layer (Celery / RQ role): deftask, delay / apply-async over mq-protocol, workers, retries, ETA, results on cache-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -57,6 +57,7 @@
                (:file "protocol-test")
                (:file "identity-test")
                (:file "codec-test")
+               (:file "payload-test")
                (:file "restarts-test")
                (:file "telemetry-test")
                (:file "runtime-test")

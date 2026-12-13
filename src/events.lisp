@@ -1,7 +1,7 @@
 (in-package #:task-protocol)
 
-;;; Event classes + sexp (plist) codec. Soft-use serdes-protocol / json-protocol
-;;; when those packages are already loaded — core has no hard dep.
+;;; Event classes + sexp (plist) codec. Payload text goes through
+;;; serdes-protocol when its format has a backend, else readable sexp.
 
 (defparameter *schema-version* "0.3.0"
   "Protocol schema version stamped on newly journaled events.
@@ -248,7 +248,7 @@
 
 (defun %tagged-hash (table)
   (let ((entries '()))
-    (maphash (lambda (k v) (push (list k v) entries)) table)
+    (maphash (lambda (k v) (push (list k (%tag-value v)) entries)) table)
     (list :%hash-table
           :test (hash-table-test table)
           :entries (nreverse entries))))
@@ -450,36 +450,46 @@
 (defun copy-event (event)
   (event-from-plist (event-plist event)))
 
-(defun %prin1-safe (value)
-  (with-standard-io-syntax
-    (let ((*print-readably* nil)
-          (*print-circle* t)
-          (*print-pretty* nil)
-          (*package* (find-package :cl)))
-      (prin1-to-string value))))
+(defun %print-readable (value)
+  "Readable text for VALUE, hash tables tagged (%TAG-VALUE), standard syntax,
+   symbols qualified relative to CL. No readable text: signal
+   TASK-SERIALIZATION-ERROR with USE-VALUE (the replacement is checked again)."
+  (loop
+    (handler-case
+        (return
+         (with-standard-io-syntax
+             (let ((*print-readably* t)
+                   (*print-circle* t)
+                   (*print-pretty* nil)
+                   (*package* (find-package :cl)))
+               (prin1-to-string (%tag-value value)))))
+      (print-not-readable ()
+        (restart-case
+            (error 'task-serialization-error
+                   :value value
+                   :message "no readable payload text")
+          (use-value (replacement)
+            :report "Encode a substitute value instead (checked again)."
+            :interactive (lambda ()
+                           (format *query-io* "Value: ")
+                           (force-output *query-io*)
+                           (list (read *query-io*)))
+            (setf value replacement)))))))
 
 (defun %read-safe (string)
   (with-standard-io-syntax
-    (let ((*read-eval* nil)
-          (*package* (find-package :cl)))
-      (read-from-string string))))
-
-(defun %find-exported (package-name symbol-name)
-  (let ((pkg (find-package package-name)))
-    (when pkg
-      (let ((sym (find-symbol symbol-name pkg)))
-        (when (and sym (fboundp sym))
-          sym)))))
+      (let ((*read-eval* nil)
+            (*package* (find-package :cl)))
+        (%untag-value (read-from-string string)))))
 
 (defun encode-payload (value)
-  "Encode VALUE as a string. Soft-use serdes-protocol / json-protocol if bound."
-  (let ((serdes (%find-exported '#:serdes-protocol "ENCODE"))
-        (json (%find-exported '#:json-protocol "ENCODE-JSON")))
-    (or (when serdes
-          (ignore-errors (funcall serdes value)))
-        (when json
-          (ignore-errors (funcall json value)))
-        (%prin1-safe value))))
+  "Encode VALUE as a string: SERDES-PROTOCOL:ENCODE in *SERDES-FORMAT* when
+   that succeeds, else readable S-expression text (hash tables tagged).
+   A value with no readable text signals TASK-SERIALIZATION-ERROR with a
+   USE-VALUE restart."
+  (handler-case (serdes-protocol:encode value)
+    (serdes-protocol:serdes-error ()
+      (%print-readable value))))
 
 (defun %djb2 (string)
   (let ((h 5381))
@@ -492,11 +502,8 @@
   (%djb2 (encode-payload value)))
 
 (defun decode-payload (string)
-  "Decode a string from ENCODE-PAYLOAD. Soft-use serdes / json if bound."
-  (let ((serdes (%find-exported '#:serdes-protocol "DECODE"))
-        (json (%find-exported '#:json-protocol "PARSE-JSON")))
-    (or (when serdes
-          (ignore-errors (funcall serdes string)))
-        (when json
-          (ignore-errors (funcall json string)))
-        (%read-safe string))))
+  "Decode a string from ENCODE-PAYLOAD: SERDES-PROTOCOL:DECODE when that
+   succeeds, else read it as S-expression text (*READ-EVAL* NIL)."
+  (handler-case (serdes-protocol:decode string)
+    (serdes-protocol:serdes-error ()
+      (%read-safe string))))
