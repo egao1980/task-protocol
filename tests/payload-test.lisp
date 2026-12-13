@@ -33,7 +33,7 @@
       (ok (typep back 'task-protocol:step-completed))
       (ok (equal "n" (task-protocol:step-name back))))))
 
-(deftest json-object-event-keeps-plist-order
+(deftest json-object-event-keeps-plist-keys
   (%without-serdes-backend
     (let* ((ev (make-instance 'task-protocol:step-completed
                               :task-id "t" :name "n" :result (list :n 2 :ok t)
@@ -41,7 +41,9 @@
            (text (task-protocol:encode-payload
                   (task-protocol:encode-event ev :codec :json-object)))
            (back (task-protocol:decode-event (task-protocol:decode-payload text))))
-      (ok (equal (list :n 2 :ok t) (task-protocol:step-result back))))))
+      ;; JSON objects are unordered: ECL's hash tables do not keep
+      ;; insertion order, so compare as plists (same keys, same values).
+      (ok (%payload-equal (list :n 2 :ok t) (task-protocol:step-result back))))))
 
 (deftest payload-unreadable-signals-serialization-error
   (%without-serdes-backend
