@@ -7,7 +7,7 @@ Lispy **CLOS** durable-task journal for [cl-stack](https://github.com/egao1980/c
 | `task-protocol` (`stack-task`) | Protocol + in-memory journal | this repo |
 | `task-backend-sql` | SQL journal + worker leases | [`egao1980/task-backend-sql`](https://github.com/egao1980/task-backend-sql) |
 
-Core `:depends-on ("datetime-protocol")`. Events serialize as a **versioned envelope** (`:schema-version` + `:codec`). The default codec is **`:sexp-plist`**. Consumers **register decoders** (`register-event-codec`); `decode-event` never guesses a vector as a plist. Built-in `:json-object` maps hash-table → object, vector → array (json-protocol Lisp shape). `serdes-protocol` / `json-protocol` are soft-used when already loaded. `compute-next-fire` takes a datetime-protocol schedule (dates fire at UTC midnight) as well as a cron plist or a function.
+Core `:depends-on ("datetime-protocol" "serdes-protocol")`. Events serialize as a **versioned envelope** (`:schema-version` + `:codec`). The default codec is **`:sexp-plist`**. Consumers **register decoders** (`register-event-codec`); `decode-event` never guesses a vector as a plist. Built-in `:json-object` maps hash-table → object, vector → array (json-protocol Lisp shape). `encode-payload` uses `serdes-protocol:encode` when `*serdes-format*` has a backend, else readable S-expression text (hash tables tagged; `decode-payload` restores them). A value with no readable text signals `task-serialization-error` (`use-value`, re-checked). `compute-next-fire` takes a datetime-protocol schedule (dates fire at UTC midnight) as well as a cron plist or a function.
 
 ```lisp
 (asdf:load-system "task-protocol")
