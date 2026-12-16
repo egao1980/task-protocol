@@ -123,9 +123,9 @@ Semantics in short (full text in `src/jobs.lisp`):
   failing subscriber callback signals in the appender inside a `continue`
   restart that skips that delivery.
 
-Core depends only on `datetime-protocol` (no deps of its own). The in-memory queue locks with the
-implementation's own recursive mutex (`src/lock.lisp`, SBCL / ECL / CCL);
-the tests use `bordeaux-threads`, already in the test graph through Rove.
+Core depends on `datetime-protocol`, `serdes-protocol` and `concurrency-protocol`. The in-memory queue
+locks with a `concurrency-protocol` recursive lock (`src/lock.lisp`; SBCL, CCL,
+ECL, ABCL); the tests start their threads with it too.
 
 | File | Status |
 |------|--------|

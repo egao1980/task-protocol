@@ -40,6 +40,34 @@
     (ok (null (stack-task:job-cancel-requested ja)))
     (ng (eq ja (stack-task:job-status q a)))))
 
+;;; The queue lock excludes on every Lisp (task-protocol#17): many threads
+;;; claim and complete at once; each job is claimed exactly once and no
+;;; increment of the shared counter is lost.
+(deftest concurrent-claims-claim-each-job-once
+  (let* ((q (%queue))
+         (threads 8)
+         (total 400)
+         (lock (stack-concurrency:make-lock :name "claims"))
+         (claimed '()))
+    (dotimes (k total)
+      (stack-task:submit-job q :work :payload k))
+    (let ((errors
+            (%run-threads
+             threads
+             (lambda (i)
+               (let ((worker (format nil "w~d" i)))
+                 (loop for job = (stack-task:claim-job q worker)
+                       while job
+                       do (stack-concurrency:with-lock (lock)
+                            (push (stack-task:job-id job) claimed))
+                          (stack-task:complete-job
+                           q (stack-task:job-id job) worker :result i)))))))
+      (ok (null errors))
+      (ok (= total (length claimed)))
+      (ok (= total (length (remove-duplicates claimed :test #'equal))))
+      (ok (= total (length (stack-task:list-jobs q :state :completed))))
+      (ok (null (stack-task:list-jobs q :state :queued))))))
+
 (deftest claim-fifo-within-priority
   (let* ((q (%queue))
          (ids (loop for i below 5
