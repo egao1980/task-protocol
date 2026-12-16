@@ -68,30 +68,30 @@
   "Run (FN I) for I below N, each on its own thread; join them all.
    → the list of conditions the threads signalled (empty when clean).
    A thread still running after TIMEOUT seconds counts as an error."
-  (let* ((lock (bt:make-lock "test threads"))
+  (let* ((lock (stack-concurrency:make-lock :name "test threads"))
          (errors '())
          (threads
            (loop for i below n
                  collect (let ((i i))
-                           (bt:make-thread
+                           (stack-concurrency:make-thread
                             (lambda ()
                               (handler-case (funcall fn i)
                                 (error (c)
-                                  (bt:with-lock-held (lock)
+                                  (stack-concurrency:with-lock (lock)
                                     (push c errors)))))
                             :name (format nil "job-test-~d" i)))))
          (deadline (+ (get-internal-real-time)
                       (* timeout internal-time-units-per-second))))
     (dolist (th threads)
-      (loop while (and (bt:thread-alive-p th)
+      (loop while (and (stack-concurrency:thread-alive-p th)
                        (< (get-internal-real-time) deadline))
             do (sleep 0.01))
-      (if (bt:thread-alive-p th)
+      (if (stack-concurrency:thread-alive-p th)
           (push (make-condition 'simple-error
                                 :format-control "thread ~a timed out"
-                                :format-arguments (list (bt:thread-name th)))
+                                :format-arguments (list (stack-concurrency:thread-name th)))
                 errors)
-          (bt:join-thread th)))
+          (stack-concurrency:join-thread th)))
     errors))
 
 (defun %catch-value (thunk)

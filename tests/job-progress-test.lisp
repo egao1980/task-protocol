@@ -187,7 +187,7 @@
          (id (%running-job q))
          (per-thread 25)
          (threads 4)
-         (lock (bt:make-lock "subscriber"))
+         (lock (stack-concurrency:make-lock :name "subscriber"))
          (seen '())
          (go-flag nil))
     (let* ((sub nil)
@@ -203,7 +203,7 @@
                       (setf sub (stack-task:subscribe-job-events
                                  q id
                                  (lambda (e)
-                                   (bt:with-lock-held (lock)
+                                   (stack-concurrency:with-lock (lock)
                                      (push (stack-task:event-seq e) seen))))))
                     (progn
                       (setf go-flag t)
