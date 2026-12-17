@@ -257,7 +257,7 @@ result store holds its state."))
         (restart-case (error 'result-store-missing)
           (use-value (meta) :report "Use a meta plist" meta))
         (let ((text (stack-cache:cache-get store (%meta-key (async-result-id result)))))
-          (and text (%read-sexp text))))))
+          (and text (%read-sexp text :unknown-symbol #'%keyword-or-name))))))
 
 (defun result-state (result)
   "One of :PENDING (unknown / not started) :STARTED :RETRY :SUCCESS

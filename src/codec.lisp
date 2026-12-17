@@ -33,13 +33,21 @@
       (cons name schema-version)
       name))
 
-(defun %normalize-codec-name (name)
-  (cond
-    ((null name) nil)
-    ((keywordp name) name)
-    ((symbolp name) (intern (symbol-name name) :keyword))
-    ((stringp name) (intern (string-upcase name) :keyword))
-    (t (intern (string-upcase (princ-to-string name)) :keyword))))
+(defun %normalize-codec-name (name &key intern)
+  "NAME as a keyword. A string names an existing keyword only, unless
+   INTERN: names read from data never grow the keyword package (#25); an
+   unknown one stays an upcased string, which no codec is registered under."
+  (flet ((from-string (string)
+           (let ((up (string-upcase string)))
+             (if intern
+                 (intern up :keyword)
+                 (or (find-symbol up :keyword) up)))))
+    (cond
+      ((null name) nil)
+      ((keywordp name) name)
+      ((symbolp name) (intern (symbol-name name) :keyword))
+      ((stringp name) (from-string name))
+      (t (from-string (princ-to-string name))))))
 
 (defun register-event-codec (name decoder &key encoder schema-version)
   "Register DECODER (and optional ENCODER) for codec NAME.
@@ -49,7 +57,7 @@
   (check-type decoder (or function symbol))
   (when encoder
     (check-type encoder (or function symbol)))
-  (let* ((name (%normalize-codec-name name))
+  (let* ((name (%normalize-codec-name name :intern t))
          (codec (make-instance 'event-codec
                                :name name
                                :schema-version schema-version
@@ -83,19 +91,28 @@
     names))
 
 (defun %keyword-plist-p (value)
-  "T when VALUE is an even-length list of keyword keys.
-   String-key lists and vectors are not objects — do not guess."
+  "T when VALUE is a proper, even-length list of keyword keys. String-key
+   lists, dotted lists and vectors are not objects: do not guess."
   (and (consp value)
-       (evenp (length value))
-       (loop for (k nil) on value by #'cddr
-             always (keywordp k))))
+       (loop for tail on value by #'cddr
+             always (and (keywordp (car tail))
+                         (consp (cdr tail))
+                         (listp (cddr tail))))))
 
-(defun %keywordize-key (key)
-  (cond
-    ((keywordp key) key)
-    ((symbolp key) (intern (symbol-name key) :keyword))
-    ((stringp key) (intern (string-upcase key) :keyword))
-    (t (intern (string-upcase (princ-to-string key)) :keyword))))
+(defparameter +json-envelope-keys+
+  '(:type :codec :task-id :timestamp :seq :run-id :activation-id
+    :schema-version :code-version :config-version
+    :name :result :idempotency-key :payload-hash :payload
+    :time :due-time :spec :recurring :child-id :input :policy :prompt :reason
+    :status :steps :receipts :started-at :event-count
+    :runtime-id :from-phase :to-phase :snapshot-ref :worker-id :secret-refs
+    :from-state :to-state :phase :fraction :message)
+  "Event fields the :json-object codec reads. Other object keys are
+   payload: they keep their strings (#25).")
+
+(defun %envelope-key (key)
+  "The +JSON-ENVELOPE-KEYS+ entry named by KEY (any case), or NIL."
+  (find (string key) +json-envelope-keys+ :key #'symbol-name :test #'string-equal))
 
 (defun %json-key (key)
   (cond
@@ -143,24 +160,57 @@
         (t nil))))
 
 (defun %preserve-json-value (value)
-  "Walk a json-protocol Lisp value: hash-table → object (keyword plist),
-   vector → array (vector). Even-length string vectors stay vectors."
+  "Walk a json-protocol Lisp value from outside data: an object stays an
+   EQUAL hash table with its string keys, an array stays a vector. Nothing
+   is interned (#25)."
   (cond
     ((hash-table-p value)
-     (let ((out '()))
-       ;; Keep the table's iteration order (insertion order where the
-       ;; implementation keeps one) so a plist comes back as it went in.
+     (let ((out (make-hash-table :test #'equal)))
        (maphash (lambda (k v)
-                  (push (%keywordize-key k) out)
-                  (push (%preserve-json-value v) out))
+                  (setf (gethash (if (symbolp k) (%json-key k) k) out)
+                        (%preserve-json-value v)))
                 value)
-       (nreverse out)))
+       out))
     ((and (vectorp value) (not (stringp value)))
      (map 'vector #'%preserve-json-value value))
     ((consp value)
      (cons (%preserve-json-value (car value))
            (%preserve-json-value (cdr value))))
     (t value)))
+
+(defun %json-spec (value)
+  "A timer :SPEC object back as a keyword plist. Keys name existing
+   keywords only; an unknown key stays a string."
+  (if (hash-table-p value)
+      (let ((out '()))
+        (maphash (lambda (k v)
+                   (push (or (and (stringp k) (find-symbol (string-upcase k) :keyword))
+                             k)
+                         out)
+                   (push (%json-spec v) out))
+                 value)
+        (nreverse out))
+      (%preserve-json-value value)))
+
+(defun %json-envelope-plist (table)
+  "Event plist from a :json-object TABLE: known fields become keywords,
+   payload values keep their JSON shape."
+  (let ((plist '()))
+    (maphash (lambda (k v)
+               (let ((key (%envelope-key k)))
+                 (when key
+                   (push key plist)
+                   (push (case key
+                           (:spec (%json-spec v))
+                           ((:steps :receipts)
+                            ;; Nested events: their fields are envelope too.
+                            (map 'list (lambda (e)
+                                         (if (hash-table-p e) (%json-envelope-plist e) e))
+                                 (if (listp v) v (coerce v 'list))))
+                           (t (%preserve-json-value v)))
+                         plist))))
+             table)
+    (nreverse plist)))
 
 (defun %lisp-to-json-value (value)
   "Walk a Lisp value for the :json-object codec.
@@ -211,7 +261,7 @@
   (cond
     ((typep data 'task-event) (copy-event data))
     ((hash-table-p data)
-     (event-from-plist (%preserve-json-value data)))
+     (event-from-plist (%json-envelope-plist data)))
     ((%keyword-plist-p data)
      (event-from-plist data))
     (t

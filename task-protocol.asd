@@ -1,5 +1,5 @@
 (defsystem "task-protocol"
-  :version "0.5.2"
+  :version "0.6.0"
   :description "CLOS durable-task journal protocol for cl-stack (Temporal-shaped, not a DSL)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -21,7 +21,7 @@
   :in-order-to ((test-op (test-op "task-protocol/tests"))))
 
 (defsystem "task-protocol/telemetry"
-  :version "0.5.2"
+  :version "0.6.0"
   :description "Span events for durable-task steps and timers"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -33,11 +33,13 @@
   :in-order-to ((test-op (test-op "task-protocol/tests"))))
 
 (defsystem "task-protocol/queue"
-  :version "0.5.2"
+  :version "0.6.0"
   :description "Task-queue layer (Celery / RQ role): deftask, delay / apply-async over mq-protocol, workers, retries, ETA, results on cache-protocol"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("task-protocol" "mq-protocol" "cache-protocol" "encoding-protocol")
+  :depends-on ("task-protocol" "mq-protocol" "cache-protocol" "encoding-protocol"
+               ;; Safe reader for broker bodies and stored results (#22).
+               (:version "sexp-protocol" "0.6.0"))
   :serial t
   :pathname "src/queue"
   :components ((:file "package")
@@ -67,7 +69,8 @@
                (:file "job-progress-test")
                (:file "job-conditions-test")
                (:file "job-retention-test")
-               (:file "queue-test"))
+               (:file "queue-test")
+               (:file "review-fixes-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

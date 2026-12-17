@@ -235,9 +235,8 @@
     (ok (task-protocol:effect-receipt-p copy))
     (ok (equal "write" (task-protocol:effect-receipt-name copy)))
     (ok (equal "fx-1" (task-protocol:effect-receipt-idempotency-key copy)))
-    (ok (vectorp (getf (task-protocol:effect-receipt-payload copy) :items)))
-    (ok (equalp #("a" "b")
-                (getf (task-protocol:effect-receipt-payload copy) :items)))
-    (ok (eq t (getf (task-protocol:effect-receipt-payload copy) :ok)))
+    (ok (%payload-equal (list :items #("a" "b") :ok t)
+                        (task-protocol:effect-receipt-payload copy))
+        "a JSON object comes back as a hash table with string keys (0.6.0)")
     (ok (equal "run-fx" (task-protocol:run-id-value
                          (task-protocol:event-run-id copy))))))

@@ -274,6 +274,9 @@
            #:job-subscription-last-seq
            #:job-subscription-active-p
            #:subscribe-job-events
-           #:unsubscribe-job-events))
+           #:unsubscribe-job-events
+           #:timer-due-time
+           #:durable-task-started-at
+           #:snapshot-started-at))
 
 (in-package #:task-protocol)

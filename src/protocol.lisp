@@ -39,6 +39,9 @@
    (quorum :initarg :quorum :accessor durable-task-quorum :initform 1)
    (error :initarg :error :accessor durable-task-error :initform nil)
    (deadline :initarg :deadline :accessor durable-task-deadline :initform nil)
+   (started-at :initarg :started-at :accessor durable-task-started-at :initform nil
+               :documentation "Universal time of TASK-STARTED; RETRY-POLICY-TIMEOUT
+             counts from it.")
    (run-id :initarg :run-id :accessor durable-task-run-id :initform nil)
    (activation-id :initarg :activation-id :accessor durable-task-activation-id
                   :initform nil)
@@ -133,16 +136,12 @@
         idempotency-key)))
 
 (defun %record-step (task event)
-  (let ((run (event-run-id event))
-        (act (event-activation-id event)))
-    (setf (gethash (%step-key (step-name event) (step-idempotency-key event)
-                              run act)
-                   (durable-task-recorded-steps task))
-          event)
-    (when (step-name event)
-      (setf (gethash (%step-key (step-name event) nil run act)
-                     (durable-task-recorded-steps task))
-            event))))
+  ;; One entry per step, under its own name and key: a keyed step is never
+  ;; found by name alone (#20).
+  (setf (gethash (%step-key (step-name event) (step-idempotency-key event)
+                            (event-run-id event) (event-activation-id event))
+                 (durable-task-recorded-steps task))
+        event))
 
 (defun %record-receipt (task event)
   (setf (gethash (%receipt-key (effect-receipt-idempotency-key event)
@@ -154,6 +153,8 @@
 (defmethod apply-event ((task durable-task) (event task-started))
   (when (eq (durable-task-status task) :new)
     (setf (durable-task-status task) :running))
+  (unless (durable-task-started-at task)
+    (setf (durable-task-started-at task) (event-timestamp event)))
   task)
 
 (defmethod apply-event ((task durable-task) (event step-completed))
@@ -221,7 +222,9 @@
   (clrhash (durable-task-recorded-steps task))
   (clrhash (durable-task-effect-receipts task))
   (setf (durable-task-status task) (or (snapshot-status event) :running)
-        (durable-task-result task) (snapshot-result event))
+        (durable-task-result task) (snapshot-result event)
+        (durable-task-started-at task) (or (snapshot-started-at event)
+                                           (durable-task-started-at task)))
   (dolist (plist (snapshot-steps event))
     (%record-step task (%event-from-stored plist :step-completed)))
   (dolist (plist (snapshot-receipts event))
@@ -308,9 +311,10 @@
 
 (defun %ensure-running (task journal)
   (when (eq (durable-task-status task) :new)
-    (append-event journal (make-instance 'task-started
-                                         :task-id (durable-task-id task)))
-    (setf (durable-task-status task) :running))
+    (let ((event (make-instance 'task-started :task-id (durable-task-id task))))
+      (append-event journal event)
+      (setf (durable-task-status task) :running
+            (durable-task-started-at task) (event-timestamp event))))
   task)
 
 (defmacro with-durable-task ((task journal) &body body)
@@ -340,11 +344,10 @@
 
 (defun %find-recorded-step (task name idempotency-key
                             &optional run-id activation-id)
-  (or (and idempotency-key
-           (gethash (%step-key name idempotency-key run-id activation-id)
-                    (durable-task-recorded-steps task)))
-      (gethash (%step-key name nil run-id activation-id)
-               (durable-task-recorded-steps task))))
+  "The STEP-COMPLETED journaled under NAME and IDEMPOTENCY-KEY (and the
+   identity scope). A key never falls back to the name alone (#20)."
+  (gethash (%step-key name idempotency-key run-id activation-id)
+           (durable-task-recorded-steps task)))
 
 (defun %same-identity-scope-p (event run-id activation-id)
   (and (equal (%identity-value run-id)
@@ -367,11 +370,17 @@
                        (%same-identity-scope-p event run-id activation-id))
                      (set-difference all *consumed-steps* :test #'eq)))))
 
+(defun %task-deadline (task)
+  "Absolute deadline: DURABLE-TASK-DEADLINE, else the start time plus the
+   retry policy's TIMEOUT (seconds). NIL when neither applies."
+  (or (durable-task-deadline task)
+      (let ((policy (durable-task-retry-policy task))
+            (start (durable-task-started-at task)))
+        (and policy start (retry-policy-timeout policy)
+             (+ start (retry-policy-timeout policy))))))
+
 (defun check-task-timeout (task &optional (now (get-universal-time)))
-  (let ((deadline (or (durable-task-deadline task)
-                      (and (durable-task-retry-policy task)
-                           (retry-policy-timeout
-                            (durable-task-retry-policy task))))))
+  (let ((deadline (%task-deadline task)))
     (when (and deadline (> now deadline))
       (restart-case
           (error 'task-timeout
@@ -503,8 +512,12 @@
                  (return-from call-with-durable-step result)))
            (retry-step ()
              :report "Retry this step"
-             (if (<= attempts max)
-                 (go :retry)
+             ;; ATTEMPTS counts the attempt that just failed (#24).
+             (if (< attempts max)
+                 (let ((backoff (and policy (retry-policy-backoff-seconds policy))))
+                   (when (and backoff (plusp backoff))
+                     (sleep backoff))
+                   (go :retry))
                  (error 'task-error
                         :task task
                         :message (format nil "retry-step exhausted (~d)" max))))
@@ -726,13 +739,25 @@
     next))
 
 (defun %pending-timers (events)
-  (let ((q '()))
-    (dolist (e events q)
+  "TIMER-SET events not yet fired, oldest first. A TIMER-FIRED removes the
+   timer with its DUE-TIME; one without (written before 0.6.0) removes the
+   earliest due timer (#23)."
+  (let ((pending '()))
+    (dolist (e events (nreverse pending))
       (cond
         ((typep e 'timer-set)
-         (setf q (append q (list e))))
+         (push e pending))
         ((typep e 'timer-fired)
-         (setf q (cdr q)))))))
+         (let ((hit (if (timer-due-time e)
+                        (find (timer-due-time e) pending
+                              :key #'timer-time :test #'eql :from-end t)
+                        (let ((best nil))
+                          (dolist (p pending best)
+                            (when (or (null best)
+                                      (< (timer-time p) (timer-time best)))
+                              (setf best p)))))))
+           (when hit
+             (setf pending (remove hit pending :test #'eq)))))))))
 
 (defun fire-due-timers (journal &optional now)
   "Append TIMER-FIRED for due TIMER-SET events. Recurring timers re-arm."
@@ -742,7 +767,8 @@
       (dolist (timer (%pending-timers (journal-events journal
                                                       (make-durable-task :id id))))
         (when (<= (timer-time timer) now)
-          (let ((ev (make-instance 'timer-fired :task-id id :time now)))
+          (let ((ev (make-instance 'timer-fired :task-id id :time now
+                                                :due-time (timer-time timer))))
             (append-event journal ev)
             (push ev fired)
             (when (timer-recurring-p timer)

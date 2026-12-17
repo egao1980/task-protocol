@@ -126,7 +126,10 @@
    (recurring :initarg :recurring :accessor timer-recurring-p :initform nil)))
 
 (defclass timer-fired (task-event)
-  ((time :initarg :time :accessor timer-time :initform nil)))
+  ((time :initarg :time :accessor timer-time :initform nil)
+   (due-time :initarg :due-time :accessor timer-due-time :initform nil
+             :documentation "TIMER-TIME of the TIMER-SET this fires (0.6.0).
+              NIL in journals written before: the earliest due timer.")))
 
 (defclass child-spawned (task-event)
   ((child-id :initarg :child-id :accessor event-child-id)
@@ -152,6 +155,8 @@
    (result :initarg :result :accessor snapshot-result :initform nil)
    (steps :initarg :steps :accessor snapshot-steps :initform nil)
    (receipts :initarg :receipts :accessor snapshot-receipts :initform nil)
+   (started-at :initarg :started-at :accessor snapshot-started-at :initform nil
+               :documentation "Universal time the task started (0.6.0).")
    (event-count :initarg :event-count :accessor snapshot-event-count
                 :initform 0)))
 
@@ -238,10 +243,11 @@
       (intern (symbol-name (class-name (class-of event))) :keyword)))
 
 (defun %class-for-type (type)
+  ;; FIND-SYMBOL: a type name read from data is never interned (#25).
   (let* ((key (if (keywordp type)
                   type
-                  (intern (string-upcase (string type)) :keyword)))
-         (class (cdr (assoc key *event-type-classes*))))
+                  (find-symbol (string-upcase (string type)) :keyword)))
+         (class (and key (cdr (assoc key *event-type-classes*)))))
     (or class
         (error 'task-error
                :message (format nil "unknown event type ~s" type)))))
@@ -317,7 +323,8 @@
 
 (defmethod event-plist ((event timer-fired))
   (append (call-next-method)
-          (list :time (timer-time event))))
+          (list :time (timer-time event)
+                :due-time (timer-due-time event))))
 
 (defmethod event-plist ((event child-spawned))
   (append (call-next-method)
@@ -347,6 +354,7 @@
                 :result (snapshot-result event)
                 :steps (snapshot-steps event)
                 :receipts (snapshot-receipts event)
+                :started-at (snapshot-started-at event)
                 :event-count (snapshot-event-count event))))
 
 (defmethod event-plist ((event runtime-transition))
@@ -418,7 +426,8 @@
              (timer-spec event) (getf plist :spec)
              (timer-recurring-p event) (getf plist :recurring)))
       (timer-fired
-       (setf (timer-time event) (getf plist :time)))
+       (setf (timer-time event) (getf plist :time)
+             (timer-due-time event) (getf plist :due-time)))
       (child-spawned
        (setf (event-child-id event) (getf plist :child-id)
              (event-child-input event) (getf plist :input)))
@@ -436,6 +445,7 @@
              (snapshot-result event) (getf plist :result)
              (snapshot-steps event) (getf plist :steps)
              (snapshot-receipts event) (getf plist :receipts)
+             (snapshot-started-at event) (getf plist :started-at)
              (snapshot-event-count event) (or (getf plist :event-count) 0)))
       (runtime-transition
        (setf (runtime-transition-id event) (getf plist :runtime-id)

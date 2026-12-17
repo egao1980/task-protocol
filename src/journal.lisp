@@ -36,10 +36,14 @@
     (t (%redact-tree policy value))))
 
 (defun %plist-p (list)
+  "T when LIST is a proper list of even length whose keys are symbols or
+   strings. Dotted lists (alist entries) are not plists (#21)."
   (and (listp list)
-       (evenp (length list))
-       (loop for (k v) on list by #'cddr
-             always (or (keywordp k) (stringp k) (symbolp k)))))
+       (loop for tail on list by #'cddr
+             always (and (consp (cdr tail))
+                         (listp (cddr tail))
+                         (let ((k (car tail)))
+                           (or (stringp k) (symbolp k)))))))
 
 (defun %redact-tree (policy value)
   (cond
@@ -292,6 +296,7 @@
 (defmethod replay-journal (journal task)
   (clrhash (durable-task-recorded-steps task))
   (clrhash (durable-task-effect-receipts task))
+  (setf (durable-task-started-at task) nil)
   (unless (member (durable-task-status task) '(:completed :failed :canceled))
     (setf (durable-task-status task) :new
           (durable-task-result task) nil
@@ -326,10 +331,8 @@
     (or steps
         (let ((acc '()))
           (maphash (lambda (k ev)
-                     (when (and (consp k)
-                                (or (and (null (cdr k)) (not (listp (car k))))
-                                    (and (listp k) (null (second k)))))
-                       (push (event-plist ev) acc)))
+                     (declare (ignore k))
+                     (push (event-plist ev) acc))
                    (durable-task-recorded-steps task))
           acc))))
 
@@ -373,6 +376,7 @@
                               :result (durable-task-result task)
                               :steps (%snapshot-steps task filtered)
                               :receipts (%snapshot-receipts task filtered)
+                              :started-at (durable-task-started-at task)
                               :event-count (length all))))
     (redact-event (journal-redaction-policy journal) snap)
     (setf (event-seq snap) (1+ (or (and (car (last filtered))

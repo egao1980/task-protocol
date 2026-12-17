@@ -198,10 +198,19 @@ run one worker per thread."))
       (dolist (message (stack-mq:poll-messages (%broker app) queue
                                                :n prefetch :timeout timeout))
         (let ((body (handler-case
-                        (funcall (task-app-body-decoder app)
-                                 (stack-mq:mq-message-payload message))
+                        (%check-task-body
+                         (funcall (task-app-body-decoder app)
+                                  (stack-mq:mq-message-payload message)))
                       (task-message-error (c)
                         (%bad-message worker message c)
+                        nil)
+                      ;; Any decoder failure rejects the message instead of
+                      ;; unwinding the worker (#22).
+                      (error (c)
+                        (%bad-message worker message
+                                      (make-condition 'task-message-error
+                                                      :message "body could not be decoded"
+                                                      :cause c))
                         nil))))
           (when body
             (let ((eta (getf body :eta)))
