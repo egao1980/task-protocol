@@ -28,22 +28,24 @@
             (ldb (byte 16 48) n) (ldb (byte 48 0) n))))
 
 (defun %wire-value (value)
-  "VALUE in the shapes the safe reader gives back: strings as character
-   strings, other vectors as simple vectors (no #A syntax). A symbol other
-   than a keyword, T or NIL signals TASK-SERIALIZATION-ERROR."
-  (labels ((walk (x)
+  "VALUE in the shapes the safe reader gives back: numbers, characters,
+   character strings, keywords, T, NIL, conses and simple vectors. Anything
+   else (another symbol, a hash table, a structure) signals
+   TASK-SERIALIZATION-ERROR."
+  (labels ((refuse (x why)
+             (error 'stack-task:task-serialization-error :value x :message why))
+           (walk (x)
              (typecase x
                (null nil)
                (cons (cons (walk (car x)) (walk (cdr x))))
                (string (coerce x '(simple-array character (*))))
                (vector (map 'simple-vector #'walk x))
+               ((or rational float character) x)
                (symbol
                 (if (or (keywordp x) (eq x t))
                     x
-                    (error 'stack-task:task-serialization-error
-                           :value x
-                           :message "only keywords, T and NIL cross the wire")))
-               (t x))))
+                    (refuse x "only keywords, T and NIL cross the wire")))
+               (t (refuse x "not printable readably")))))
     (walk value)))
 
 (defun %print-sexp (value)
@@ -59,7 +61,7 @@
           (handler-case
               (with-standard-io-syntax
                   (let ((*read-eval* nil)
-                        (*print-readably* t)
+                        (*print-readably* nil)
                         (*print-pretty* nil))
                     (prin1-to-string value)))
             (print-not-readable (c)
