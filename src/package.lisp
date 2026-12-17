@@ -277,6 +277,12 @@
            #:unsubscribe-job-events
            #:timer-due-time
            #:durable-task-started-at
-           #:snapshot-started-at))
+           #:snapshot-started-at
+           #:ensure-task-running
+           #:step-scope
+           #:make-step-scope
+           #:with-step-scope
+           #:call-with-step-scope
+           #:consume-recorded-step))
 
 (in-package #:task-protocol)
