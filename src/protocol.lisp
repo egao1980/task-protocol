@@ -7,7 +7,12 @@
 
 (defvar *task* nil)
 (defvar *journal* nil)
-(defvar *consumed-steps* nil)
+(defvar *consumed-steps* nil
+  "Live consumed-step list of the active step scope. Internal: callers use
+STEP-SCOPE / WITH-STEP-SCOPE / CONSUME-RECORDED-STEP (0.7.0).")
+
+(defvar *step-scope* nil
+  "The active STEP-SCOPE, or NIL outside WITH-STEP-SCOPE / WITH-DURABLE-TASK.")
 (defvar *id-counter* 0)
 (defvar *redaction-policy* nil)
 
@@ -309,7 +314,11 @@
           :report "Use a supplied durable-task"
           supplied))))
 
-(defun %ensure-running (task journal)
+(defun ensure-task-running (task journal)
+  "Start TASK without a body: a :NEW task gets a TASK-STARTED event in
+JOURNAL and status :RUNNING. Any other status: no change. Returns TASK.
+WITH-DURABLE-TASK calls this after replay; a caller that replays and runs
+steps itself (REPLAY-JOURNAL, WITH-STEP-SCOPE) calls it once."
   (when (eq (durable-task-status task) :new)
     (let ((event (make-instance 'task-started :task-id (durable-task-id task))))
       (append-event journal event)
@@ -317,20 +326,61 @@
             (durable-task-started-at task) (event-timestamp event))))
   task)
 
+(defun %ensure-running (task journal)
+  "Old internal name of ENSURE-TASK-RUNNING; blackboard-journal still calls it (0.7.0)."
+  (ensure-task-running task journal))
+
+(defclass step-scope ()
+  ((consumed :initform '() :accessor %step-scope-consumed))
+  (:documentation "The recorded steps consumed so far in one replay. A step
+that is in the journal but not consumed when a new step runs is a
+TASK-REPLAY-DIVERGENCE. WITH-DURABLE-TASK makes a fresh one; a caller that
+runs a task's steps over several calls keeps one (MAKE-STEP-SCOPE) and
+re-enters it with WITH-STEP-SCOPE."))
+
+(defun make-step-scope ()
+  "A new, empty STEP-SCOPE."
+  (make-instance 'step-scope))
+
+(defun call-with-step-scope (scope thunk)
+  "Call THUNK with SCOPE active: steps replayed or recorded inside are
+consumed in SCOPE, and stay consumed when SCOPE is entered again."
+  (check-type scope step-scope)
+  (let ((*step-scope* scope)
+        (*consumed-steps* (%step-scope-consumed scope)))
+    (unwind-protect (funcall thunk)
+      (setf (%step-scope-consumed scope) *consumed-steps*))))
+
+(defmacro with-step-scope ((scope) &body body)
+  "Evaluate BODY with SCOPE (a STEP-SCOPE) active. See CALL-WITH-STEP-SCOPE."
+  `(call-with-step-scope ,scope (lambda () ,@body)))
+
+(defun consume-recorded-step (step)
+  "Mark STEP, a journaled STEP-COMPLETED the caller matched itself, as
+consumed in the active step scope. Returns STEP. Signals TASK-ERROR outside
+WITH-STEP-SCOPE / WITH-DURABLE-TASK."
+  (check-type step step-completed)
+  (unless *step-scope*
+    (error 'task-error
+           :message "no active step scope: use WITH-STEP-SCOPE or WITH-DURABLE-TASK"))
+  (pushnew step *consumed-steps* :test #'eq)
+  step)
+
 (defmacro with-durable-task ((task journal) &body body)
-  "Bind *TASK* / *JOURNAL*, replay existing events, then evaluate BODY."
+  "Bind *TASK* / *JOURNAL*, replay existing events, start the task, then
+   evaluate BODY in a fresh STEP-SCOPE."
   (let ((task-var (gensym "TASK"))
         (journal-var (gensym "JOURNAL")))
     `(let* ((,journal-var ,journal)
             (,task-var ,task)
             (*journal* ,journal-var)
-            (*task* ,task-var)
-            (*consumed-steps* '()))
-       (setf (durable-task-journal ,task-var) ,journal-var)
-       (when (journal-events ,journal-var ,task-var)
-         (replay-journal ,journal-var ,task-var))
-       (%ensure-running ,task-var ,journal-var)
-       ,@body)))
+            (*task* ,task-var))
+       (with-step-scope ((make-step-scope))
+         (setf (durable-task-journal ,task-var) ,journal-var)
+         (when (journal-events ,journal-var ,task-var)
+           (replay-journal ,journal-var ,task-var))
+         (ensure-task-running ,task-var ,journal-var)
+         ,@body))))
 
 (defun %step-match (event name idempotency-key &optional run-id activation-id)
   (and (typep event 'step-completed)
@@ -812,20 +862,20 @@
     (when (and fn (not (member (durable-task-status child)
                                '(:completed :failed :canceled))))
       (let ((*task* child)
-            (*journal* journal)
-            (*consumed-steps* '()))
-        (%ensure-running child journal)
-        (let ((ok nil))
-          (unwind-protect
-               (progn
-                 (setf (durable-task-result child)
-                       (funcall fn (durable-task-input child)))
-                 (complete-task child (durable-task-result child))
-                 (setf ok t))
-            (unless ok
-              (unless (member (durable-task-status child)
-                              '(:completed :failed :canceled))
-                (fail-task child :spawn-error)))))))
+            (*journal* journal))
+        (with-step-scope ((make-step-scope))
+          (ensure-task-running child journal)
+          (let ((ok nil))
+            (unwind-protect
+                 (progn
+                   (setf (durable-task-result child)
+                         (funcall fn (durable-task-input child)))
+                   (complete-task child (durable-task-result child))
+                   (setf ok t))
+              (unless ok
+                (unless (member (durable-task-status child)
+                                '(:completed :failed :canceled))
+                  (fail-task child :spawn-error))))))))
     child))
 
 (defun %child-terminal-p (child)

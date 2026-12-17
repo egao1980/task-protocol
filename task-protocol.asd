@@ -1,5 +1,5 @@
 (defsystem "task-protocol"
-  :version "0.6.1"
+  :version "0.7.0"
   :description "CLOS durable-task journal protocol for cl-stack (Temporal-shaped, not a DSL)"
   :author "Nikolai Matiushev"
   :license "MIT"

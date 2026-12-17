@@ -146,6 +146,15 @@ The job state machine is one data table behind
 `job-transition-allowed-p`, kept minimal so it can move to the logic
 family (`logic-protocol`) later.
 
+## 0.7.0: step scope and task start exported (#28)
+
+For code that replays a task and runs its steps over several calls, outside one `with-durable-task` body (ai-agent-protocol's durability, blackboard-journal):
+
+- `(ensure-task-running task journal)`: start a `:new` task without a body (one `task-started` event, status `:running`); otherwise no change.
+- `step-scope`: the recorded steps consumed so far in one replay. `(make-step-scope)` makes one; `(with-step-scope (scope) …)` / `call-with-step-scope` re-enter it, so steps consumed in an earlier call are not orphans in a later one. `with-durable-task` and `spawn-child-task` run their body in a fresh scope.
+- `(consume-recorded-step step)`: mark a `step-completed` the caller matched itself as consumed; `task-error` outside a scope.
+- `*consumed-steps*` and `%ensure-running` stay for one release; callers move to the above.
+
 ## 0.6.1
 
 - **Queue (#27).** Needs `sexp-protocol` 0.7.0: a `#(` / `#*` length prefix in a body (`#3000000(0)`) no longer allocates; the body is rejected like any other bad message.
