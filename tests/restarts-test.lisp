@@ -71,9 +71,11 @@
     (ok (eql 2 n))))
 
 (deftest task-timeout-signals
+  ;; RETRY-POLICY :TIMEOUT is seconds from the task's start (#24).
   (let ((task (task-protocol:make-durable-task
                :id "t-to"
-               :retry-policy (task-protocol:make-retry-policy
-                              :timeout (- (get-universal-time) 10)))))
-    (ok (signals (task-protocol:check-task-timeout task)
+               :retry-policy (task-protocol:make-retry-policy :timeout 10))))
+    (task-protocol:with-durable-task (task (task-protocol:make-in-memory-journal)))
+    (ok (signals (task-protocol:check-task-timeout
+                  task (+ (task-protocol:durable-task-started-at task) 11))
                  'task-protocol:task-timeout))))

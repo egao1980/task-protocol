@@ -27,12 +27,12 @@ Core `:depends-on ("datetime-protocol" "serdes-protocol")`. Events serialize as 
 |------|-----|
 | Task | `durable-task` — `id`, parent, `status` (`:new :running :waiting :completed :failed :canceled`), `retry-policy` |
 | Journal | `append-event` / `replay-journal` / `journal-events` / `journal-hash` |
-| Steps | `with-durable-step` — live exec + journal; resume returns the recorded result. Optional `:run-id` / `:activation-id` scope the recorded-step key (absent = 0.1.0 name+idempotency-key) |
+| Steps | `with-durable-step` — live exec + journal; resume returns the recorded result. A step is found by name + idempotency key; a keyed step never falls back to the name alone (0.6.0). Optional `:run-id` / `:activation-id` scope the recorded-step key |
 | Identity | `run-id` / `activation-id` CLOS objects — `make-run-id` / `make-activation-id`; also slots on `durable-task` and journaled events |
 | Effects | `effect-receipt` — `record-effect-receipt` journals side effects separately from the step return value |
 | Versions | `schema-version` / `code-version` / `config-version` stamps on events (`*schema-version*` default `"0.2.1"`); mismatch on replay signals `task-replay-divergence` (`continue` to accept) |
 | Codec | `encode-event` / `decode-event` / `register-event-codec` — `:sexp-plist` (default) and `:json-object`; arrays stay arrays (`#("a" "b")` is not a plist) |
-| Timers | `schedule-wake` / `schedule-recurring` / `fire-due-timers` |
+| Timers | `schedule-wake` / `schedule-recurring` / `fire-due-timers`; `timer-fired` carries `timer-due-time`, the timer it fires (0.6.0) |
 | Trees | `spawn-child-task` / `join-children` (`:all` `:any` `:quorum`) |
 | Governance | `compact-journal`, `retention-policy`, `redact-event` / `make-redaction-policy` (A7 reuses the policy) |
 | Runtime | `runtime-transition` / `journal-runtime-transition` — execution-plane phases; does not mutate durable-task status. Secret refs only. |
@@ -145,6 +145,15 @@ ECL, ABCL); the tests start their threads with it too.
 The job state machine is one data table behind
 `job-transition-allowed-p`, kept minimal so it can move to the logic
 family (`logic-protocol`) later.
+
+## 0.6.0: 2026-12-17 review fixes
+
+- **Steps (#20).** Same name, new idempotency key: the body runs. Only a step journaled without a key is found by name alone. Journals from 0.5.x replay unchanged; a run that hit the old bug journaled only the first step of such a loop, so on resume the skipped bodies now run once.
+- **Dotted pairs (#21).** Results with alists or dotted pairs journal and replay; redaction walks them.
+- **Timers (#23).** `timer-fired` records `timer-due-time`; `fire-due-timers` retires that timer. An old `timer-fired` without one retires the earliest due timer.
+- **Retry policy (#24).** `:timeout` is seconds from the task's start (`durable-task-started-at`, from `task-started`; kept in snapshots as `snapshot-started-at`). `:max-attempts N` runs the body at most N times. `retry-step` sleeps `:backoff-seconds` before the next attempt.
+- **`:json-object` (#25).** Only event fields become keywords. Payload objects decode as `equal` hash tables with their string keys. Unknown event types and codec names are not interned.
+- **Queue (#22).** Bodies and stored results are read with `sexp-protocol:safe-read-sexp` (no evaluation, interning or labels; depth 100). Unknown symbols reject the message; only keywords, `T` and `NIL` are encoded (others signal `task-serialization-error`). `:eta` / `:expires` must be integers, `:retries` a non-negative integer, `:args` a proper list. Any decode error rejects the message (`bad-task-message`) and the worker goes on. Open: a length prefix on `#(` / `#*` still allocates (serdes-protocol#38).
 
 ## 0.5.0: task queue (`task-protocol/queue`, Celery / RQ role)
 

@@ -292,7 +292,7 @@
                  (getf (stack-task-queue:result-meta r) :error-type))))))
 
 (deftest queue-body-codec
-  (let* ((body (list :id "x" :task "t" :args (list 1 "ü" :k 'q-add #(1 2))))
+  (let* ((body (list :id "x" :task "t" :args (list 1 "ü" :k #(1 2) (cons 1 2) t nil)))
          (octets (stack-task-queue:encode-task-body body)))
     (ok (typep octets '(vector (unsigned-byte 8))))
     (ok (equalp body (stack-task-queue:decode-task-body octets)) "round-trips, UTF-8 included"))
@@ -303,7 +303,69 @@
       "*read-eval* is off")
   (ok (typep (%catch (lambda () (stack-task-queue:encode-task-body (list :args (list (make-hash-table))))))
              'stack-task:task-serialization-error))
+  (ok (typep (%catch (lambda () (stack-task-queue:encode-task-body (list :args (list 'q-add)))))
+             'stack-task:task-serialization-error)
+      "only keywords, T and NIL cross the wire (#22)")
   (let ((id (stack-task-queue:make-task-id)))
     (ok (= 36 (length id)))
     (ok (char= #\4 (char id 14)) "uuid version 4")
     (ok (not (equal id (stack-task-queue:make-task-id))))))
+
+(defparameter *poison-bodies*
+  '("#1=(:x 1 . #1#)"
+    "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (zz-lane-probe-22))"
+    "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (:zz-lane-probe-22k))"
+    "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (cl-user::x))"
+    "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (1 2) :eta \"x\")"
+    "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (1 2) :expires \"y\")"
+    "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (1 2) :retries -1)"
+    "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (1 . 2))")
+  "Bodies a worker must reject (#22).")
+
+(deftest queue-poison-bodies-are-rejected
+  (dolist (text *poison-bodies*)
+    (testing text
+      (ok (typep (%catch (lambda ()
+                           (stack-task-queue:decode-task-body
+                            (stack-encoding:encode-to-octets text :encoding :utf-8))))
+                 'stack-task-queue:task-message-error))))
+  (ok (null (find-symbol "ZZ-LANE-PROBE-22" :cl-user)) "nothing interned")
+  (ok (null (find-symbol "ZZ-LANE-PROBE-22K" :keyword)) "nothing interned")
+  (with-qapp (app w)
+    (let ((broker (stack-task-queue:task-app-broker app))
+          (seen 0))
+      (dolist (text *poison-bodies*)
+        (stack-mq:publish broker "celery" (stack-mq:make-mq-message :payload text)))
+      (let ((r (stack-task-queue:delay 'q-add 2 3)))
+        (handler-bind ((stack-task-queue:bad-task-message
+                         (lambda (c)
+                           (declare (ignore c))
+                           (incf seen)
+                           (%invoke 'muffle-warning))))
+          (ok (= 1 (stack-task-queue:worker-step w :prefetch 20))
+              "the worker goes on to the good message"))
+        (ok (= (length *poison-bodies*) seen))
+        (ok (= 5 (stack-task-queue:result-get r :timeout 0))))
+      (ok (= 0 (%pending app "celery")) "all rejected"))))
+
+(deftest queue-custom-decoder-output-is-checked
+  ;; #22: a body from a custom decoder is checked too, and any decoder
+  ;; error rejects the message.
+  (let ((app (stack-task-queue:make-task-app
+              :broker (stack-mq:make-in-memory-mq-backend)
+              :result-store (stack-cache:make-in-memory-ttl-cache)
+              :body-decoder (lambda (octets)
+                              (declare (ignore octets))
+                              (list :id "a" :task "TASK-PROTOCOL/TESTS:Q-ADD"
+                                    :args '(1 2) :eta "soon")))))
+    (let ((w (stack-task-queue:make-task-worker :app app))
+          (seen '()))
+      (stack-mq:publish (stack-task-queue:task-app-broker app) "celery"
+                        (stack-mq:make-mq-message :payload "x"))
+      (handler-bind ((stack-task-queue:bad-task-message
+                       (lambda (c) (push c seen) (%invoke 'muffle-warning))))
+        (ok (= 0 (stack-task-queue:worker-step w))))
+      (ok (= 1 (length seen)))
+      (ok (typep (stack-task-queue:bad-task-message-cause (first seen))
+                 'stack-task-queue:task-message-error))
+      (ok (= 0 (%pending app "celery"))))))
