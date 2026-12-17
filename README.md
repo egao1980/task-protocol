@@ -146,6 +146,10 @@ The job state machine is one data table behind
 `job-transition-allowed-p`, kept minimal so it can move to the logic
 family (`logic-protocol`) later.
 
+## 0.6.1
+
+- **Queue (#27).** Needs `sexp-protocol` 0.7.0: a `#(` / `#*` length prefix in a body (`#3000000(0)`) no longer allocates; the body is rejected like any other bad message.
+
 ## 0.6.0: 2026-12-17 review fixes
 
 - **Steps (#20).** Same name, new idempotency key: the body runs. Only a step journaled without a key is found by name alone. Journals from 0.5.x replay unchanged; a run that hit the old bug journaled only the first step of such a loop, so on resume the skipped bodies now run once.
@@ -153,7 +157,7 @@ family (`logic-protocol`) later.
 - **Timers (#23).** `timer-fired` records `timer-due-time`; `fire-due-timers` retires that timer. An old `timer-fired` without one retires the earliest due timer.
 - **Retry policy (#24).** `:timeout` is seconds from the task's start (`durable-task-started-at`, from `task-started`; kept in snapshots as `snapshot-started-at`). `:max-attempts N` runs the body at most N times. `retry-step` sleeps `:backoff-seconds` before the next attempt.
 - **`:json-object` (#25).** Only event fields become keywords. Payload objects decode as `equal` hash tables with their string keys. Unknown event types and codec names are not interned.
-- **Queue (#22).** Bodies and stored results are read with `sexp-protocol:safe-read-sexp` (no evaluation, interning or labels; depth 100). Unknown symbols reject the message; only keywords, `T` and `NIL` are encoded (others signal `task-serialization-error`). `:eta` / `:expires` must be integers, `:retries` a non-negative integer, `:args` a proper list. Any decode error rejects the message (`bad-task-message`) and the worker goes on. Open: a length prefix on `#(` / `#*` still allocates (serdes-protocol#38).
+- **Queue (#22).** Bodies and stored results are read with `sexp-protocol:safe-read-sexp` (no evaluation, interning or labels; depth 100). Unknown symbols reject the message; only keywords, `T` and `NIL` are encoded (others signal `task-serialization-error`). `:eta` / `:expires` must be integers, `:retries` a non-negative integer, `:args` a proper list. Any decode error rejects the message (`bad-task-message`) and the worker goes on.
 
 ## 0.5.0: task queue (`task-protocol/queue`, Celery / RQ role)
 

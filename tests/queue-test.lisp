@@ -319,8 +319,11 @@
     "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (1 2) :eta \"x\")"
     "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (1 2) :expires \"y\")"
     "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (1 2) :retries -1)"
-    "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (1 . 2))")
-  "Bodies a worker must reject (#22).")
+    "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (1 . 2))"
+    ;; #27: a length prefix must not allocate (serdes-protocol#38).
+    "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (#3000000(0)))"
+    "(:id \"a\" :task \"TASK-PROTOCOL/TESTS:Q-ADD\" :args (#3000000*0))")
+  "Bodies a worker must reject (#22, #27).")
 
 (deftest queue-poison-bodies-are-rejected
   (dolist (text *poison-bodies*)
