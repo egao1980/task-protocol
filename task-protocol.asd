@@ -51,7 +51,8 @@
 
 (defsystem "task-protocol/tests"
   ;; concurrency-protocol: the queue tests claim from several threads.
-  :depends-on ("task-protocol" "task-protocol/telemetry" "task-protocol/queue" "rove"
+  :depends-on ("task-protocol" "task-protocol/telemetry" "task-protocol/queue" (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2")
                "concurrency-protocol")
   :pathname "tests"
   :serial t
@@ -78,7 +79,7 @@
 (defsystem "task-protocol/queue-live-tests"
   ;; RabbitMQ round-trip through mq-backend-amqp. Skips without a broker;
   ;; the live-rabbitmq CI job runs it against one.
-  :depends-on ("task-protocol/queue" "mq-backend-amqp" "rove")
+  :depends-on ("task-protocol/queue" "mq-backend-amqp" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "queue-live-test"))
