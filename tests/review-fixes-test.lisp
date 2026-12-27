@@ -104,6 +104,12 @@
       (setf (gethash 7 table) "seven")
       (ok (equal "seven" (gethash 7 (%journaled table)))))))
 
+(deftest journal-redacts-tokens-with-text
+  (dolist (value '((:refresh-tokens ("p1" "p2") :n 1)
+                   (("refresh_tokens" . "p1") ("n" . 1))
+                   (:args ("x" "--password p1"))))
+    (ok (not (search "p1" (prin1-to-string (%journaled value)))) (prin1-to-string value))))
+
 (deftest journal-redacts-secrets-in-texts
   (ok (equal "password=[REDACTED]" (%journaled "password=p1")))
   (ok (equal '(:log ("ok" "{\"apiKey\": \"[REDACTED]\", \"n\": 1}"))

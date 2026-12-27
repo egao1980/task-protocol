@@ -2,33 +2,25 @@
 
 ;;; In-memory journal + compaction / redaction (A7 reuses REDACTION-POLICY).
 
-(defparameter +default-sensitive-keys+ telemetry-protocol:*default-redaction-patterns*
-  "Key patterns of a policy made without :KEYS (telemetry-protocol's, #33).")
-
 (defclass redaction-policy ()
   ((keys :initarg :keys :accessor redaction-policy-keys
-         :initform +default-sensitive-keys+)
+         :initform redaction-protocol:*secret-key-patterns*)
    (texts :initarg :texts :reader redaction-policy-texts :initform t)))
 
-(defun make-redaction-policy (&key (keys +default-sensitive-keys+) (texts t))
-  "KEYS are patterns as in telemetry-protocol's MAKE-DEFAULT-REDACTION-POLICY:
-api-key also matches apiKey, API_KEY and apikey, token does not match
-input_tokens; '() redacts nothing. TEXTS: also search strings for secrets
-(TELEMETRY-PROTOCOL:REDACT-TEXT)."
+(defun make-redaction-policy (&key (keys redaction-protocol:*secret-key-patterns*) (texts t))
+  "KEYS are patterns as in REDACTION-PROTOCOL:SECRET-KEY-P: api-key also matches
+apiKey, API_KEY and apikey; '() redacts nothing. A key such as refresh_tokens is
+secret unless its value is a number, as in input_tokens. TEXTS: also search
+strings for secrets (REDACTION-PROTOCOL:REDACT-TEXT)."
   (make-instance 'redaction-policy
                  :keys (mapcar (lambda (k) (string-downcase (string k)))
                                keys)
                  :texts texts))
 
-(defun %text-policy (policy)
-  "POLICY for telemetry-protocol, or NIL when it has no keys."
-  (let ((keys (redaction-policy-keys policy)))
-    (when keys
-      (telemetry-protocol:make-default-redaction-policy :patterns keys))))
-
-(defun %sensitive-key-p (key policy)
+(defun %sensitive-key-p (key policy value)
   (and (or (stringp key) (symbolp key))
-       (null (telemetry-protocol:redact-attributes (%text-policy policy) (list key t)))))
+       (redaction-protocol:secret-key-p key :patterns (redaction-policy-keys policy)
+                                            :value value)))
 
 (defun %secret-ref (key)
   (list :secret-ref (string-downcase (string key))))
@@ -40,7 +32,7 @@ input_tokens; '() redacts nothing. TEXTS: also search strings for secrets
 (defun %redact-value (policy key value)
   (cond
     ((%already-secret-ref-p value) value)
-    ((%sensitive-key-p key policy) (%secret-ref key))
+    ((%sensitive-key-p key policy value) (%secret-ref key))
     (t (%redact-tree policy value))))
 
 (defun %plist-p (list)
@@ -58,7 +50,7 @@ input_tokens; '() redacts nothing. TEXTS: also search strings for secrets
   (destructuring-bind (key . rest) value
     (and rest key
          (or (atom rest) (null (cdr rest)))
-         (%sensitive-key-p key policy))))
+         (%sensitive-key-p key policy rest))))
 
 (defun %redact-tree (policy value)
   (cond
@@ -80,7 +72,7 @@ input_tokens; '() redacts nothing. TEXTS: also search strings for secrets
            (%redact-tree policy (cdr value))))
     ((stringp value)
      (if (redaction-policy-texts policy)
-         (telemetry-protocol:redact-text (%text-policy policy) value)
+         (redaction-protocol:redact-text value :patterns (redaction-policy-keys policy))
          value))
     ((vectorp value)
      (map 'vector (lambda (x) (%redact-tree policy x)) value))
