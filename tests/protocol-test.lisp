@@ -209,6 +209,22 @@
          (next (task-protocol:compute-next-fire spec t0)))
     (ok (= (encode-universal-time 0 0 0 5 1 2024 0) next))))
 
+;;; #36: an event at a fraction of a second fires once, not before it happens.
+(deftest datetime-sub-second-event-fires-once
+  (let* ((event (datetime-protocol:function-schedule
+                 ;; 06:00:00.9 every day
+                 (lambda (from to)
+                   (loop for rd from (datetime-protocol:date-rd from)
+                           below (datetime-protocol:date-rd to)
+                         collect (datetime-protocol:make-moment
+                                  (datetime-protocol:date-from-rd rd)
+                                  (datetime-protocol:make-time-of-day 6 0 0 900000000))))))
+         (start (encode-universal-time 0 0 0 1 1 2026 0))
+         (first (task-protocol:compute-next-fire event start))
+         (second (task-protocol:compute-next-fire event first)))
+    (ok (= 1 (mod first 60)) "the next whole second")
+    (ok (= 86400 (- second first)) "then the next day")))
+
 (deftest package-nickname
   (ok (eq (find-package '#:task-protocol)
           (find-package '#:stack-task))))
