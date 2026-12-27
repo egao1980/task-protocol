@@ -1,10 +1,12 @@
 (defsystem "task-protocol"
-  :version "0.7.0"
+  :version "0.8.0"
   :description "CLOS durable-task journal protocol for cl-stack (Temporal-shaped, not a DSL)"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("datetime-protocol" (:version "serdes-protocol" "0.4.0")
-               (:version "concurrency-protocol" "0.1.0"))
+               (:version "concurrency-protocol" "0.1.0")
+               ;; 0.8.0 (#33): which keys are secret, and secrets in texts
+               (:version "telemetry-protocol" "0.7.0"))
   :properties (:cl-repo
                (:ci (:with ("task-protocol/telemetry" "task-protocol/queue"))))
   :serial t
