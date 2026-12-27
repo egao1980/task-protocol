@@ -148,11 +148,11 @@ family (`logic-protocol`) later.
 
 ## 0.8.0: the journal keeps no secrets
 
-- **Keys (#33).** `make-redaction-policy` uses telemetry-protocol's key patterns: `apiKey`, `token`, `accessToken`, `cookie`, `passwd`, `credential`, ... are redacted too. `input_tokens` stays. Alist entries `(key . value)` are covered.
+- **Keys (#33).** `make-redaction-policy` uses [redaction-protocol](https://github.com/egao1980/redaction-protocol)'s key patterns: `apiKey`, `token`, `accessToken`, `cookie`, `passwd`, `credential`, ... are redacted too. `input_tokens` stays. Alist entries `(key . value)` are covered.
 - **Texts.** `password=...`, JSON members and `Key: value` lines inside strings become `[REDACTED]`. When the end of a value is unclear, more is removed. `(make-redaction-policy :texts nil)` turns it off, `:keys '()` turns everything off.
 - `task-failed` reasons, job reasons and progress messages are redacted as well.
 - A step returns what the journal holds, on the first run too. A step that must return a token should return a secret reference.
-- `task-protocol` now depends on `telemetry-protocol` 0.7.0.
+- 0.9.0: the rules come from redaction-protocol 0.1.0, no longer from telemetry-protocol. They also find `--password p1`, printed plists, XML, and text under keys such as `refresh_tokens`.
 
 ## 0.7.0: step scope and task start exported (#28)
 
