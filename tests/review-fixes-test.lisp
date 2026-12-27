@@ -49,7 +49,7 @@
   (dolist (value (list (list (cons "a" 1))
                        (list :x (cons 1 2) :y "z")
                        (list "k" (list* 1 2 3))
-                       (cons :password "plain")))
+                       (cons :title "plain")))
     (testing (format nil "~s" value)
       (let ((journal (task-protocol:make-in-memory-journal))
             (n 0))
@@ -72,6 +72,71 @@
                                :result (list (cons "a" 1) :password "p"))))
     (task-protocol:redact-event policy event)
     (ok (equal (cons "a" 1) (first (task-protocol:step-result event))))))
+
+;;; #33: the journal keeps no secrets, by key or inside a text.
+
+(defun %journaled (value &rest journal-options)
+  "VALUE as a journal stores it, the result of a step."
+  (let ((event (make-instance 'task-protocol:step-completed
+                              :task-id "t" :name "n" :result value)))
+    (task-protocol:append-event (apply #'task-protocol:make-in-memory-journal journal-options)
+                                event)
+    (task-protocol:step-result event)))
+
+(deftest journal-redacts-every-spelling-of-a-key
+  (dolist (key '("apiKey" "apikey" "API_KEY" "token" "accessToken" "access_token" "cookie"
+                 "Set-Cookie" "passwd" "credential" "client_secret" "passphrase" "private_key"))
+    (testing key
+      (let ((table (make-hash-table :test 'equal)))
+        (setf (gethash key table) "p1")
+        (dolist (value (list (list key "p1")
+                             (list (intern (string-upcase key) :keyword) "p1")
+                             (list (cons key "p1"))
+                             (list :outer (list (cons "a" 1) (cons key "p1")))
+                             (vector (list :n 1 key "p1"))
+                             (gethash key (%journaled table))))
+          (ok (not (search "p1" (prin1-to-string (%journaled value)))) (prin1-to-string value))))))
+  (testing "counts and other keys stay"
+    (let ((value '(:input-tokens 12 "max_tokens" 5 :monkey "m" :name "token")))
+      (ok (equal value (%journaled value)))))
+  (testing "a table with keys that are no strings"
+    (let ((table (make-hash-table)))
+      (setf (gethash 7 table) "seven")
+      (ok (equal "seven" (gethash 7 (%journaled table)))))))
+
+(deftest journal-redacts-secrets-in-texts
+  (ok (equal "password=[REDACTED]" (%journaled "password=p1")))
+  (ok (equal '(:log ("ok" "{\"apiKey\": \"[REDACTED]\", \"n\": 1}"))
+             (%journaled '(:log ("ok" "{\"apiKey\": \"p1\", \"n\": 1}")))))
+  (ok (equal "3 tokens used" (%journaled "3 tokens used")))
+  (testing "in every event that carries a text"
+    (loop for (class key reader) in '((task-protocol:task-failed :reason task-protocol:event-reason)
+                                      (task-protocol:task-completed :result task-protocol:event-result)
+                                      (task-protocol:wait-input :prompt task-protocol:wait-prompt)
+                                      (task-protocol:child-spawned :input task-protocol:event-child-input)
+                                      (task-protocol:job-progress :message
+                                                                  task-protocol:job-progress-message)
+                                      (task-protocol:job-transition :reason
+                                                                    task-protocol:job-transition-reason))
+          for event = (make-instance class :task-id "t" key "token: p1")
+          do (task-protocol:append-event (task-protocol:make-in-memory-journal) event)
+             (ok (equal "token: [REDACTED]" (funcall reader event)) (string class))))
+  (testing "what is no text stays"
+    (let ((event (make-instance 'task-protocol:job-transition :task-id "t" :reason :submitted)))
+      (task-protocol:append-event (task-protocol:make-in-memory-journal) event)
+      (ok (eq :submitted (task-protocol:job-transition-reason event))))))
+
+(deftest redaction-policy-options
+  (flet ((stored (value &rest options)
+           (%journaled value :redaction-policy
+                       (apply #'task-protocol:make-redaction-policy options))))
+    (ok (equal '(:pin (:secret-ref "pin") :token "t1") (stored '(:pin 1 :token "t1") :keys '(:pin)))
+        "own keys instead of the default ones")
+    (ok (equal '(:token "t1" :log "token=t1") (stored '(:token "t1" :log "token=t1") :keys '()))
+        "no keys: nothing is redacted")
+    (ok (equal '(:token (:secret-ref "token") :log "token=t1")
+               (stored '(:token "t1" :log "token=t1") :texts nil))
+        "texts left alone")))
 
 (defun %fire-counts (journal times)
   (mapcar (lambda (now) (length (task-protocol:fire-due-timers journal now)))
@@ -180,12 +245,12 @@
     (ok (typep c 'task-protocol:task-error))))
 
 (deftest retry-policy-backoff-waits
-  ;; #24
+  ;; #24. The bound is below the backoff: Windows measures in ticks of 16 ms.
   (let ((start (get-internal-real-time)))
     (ok (eql 2 (%failing-step (task-protocol:make-retry-policy :max-attempts 2
                                                                :backoff-seconds 1/5))))
     (ok (>= (/ (- (get-internal-real-time) start) internal-time-units-per-second)
-            1/5)
+            3/20)
         "one backoff before the second attempt")))
 
 (defun %json-step (result)

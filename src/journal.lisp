@@ -2,25 +2,33 @@
 
 ;;; In-memory journal + compaction / redaction (A7 reuses REDACTION-POLICY).
 
-(defparameter +default-sensitive-keys+
-  '("password" "secret" "authorization" "api-key" "api_key"))
+(defparameter +default-sensitive-keys+ telemetry-protocol:*default-redaction-patterns*
+  "Key patterns of a policy made without :KEYS (telemetry-protocol's, #33).")
 
 (defclass redaction-policy ()
   ((keys :initarg :keys :accessor redaction-policy-keys
-         :initform +default-sensitive-keys+)))
+         :initform +default-sensitive-keys+)
+   (texts :initarg :texts :reader redaction-policy-texts :initform t)))
 
-(defun make-redaction-policy (&key (keys +default-sensitive-keys+))
+(defun make-redaction-policy (&key (keys +default-sensitive-keys+) (texts t))
+  "KEYS are patterns as in telemetry-protocol's MAKE-DEFAULT-REDACTION-POLICY:
+api-key also matches apiKey, API_KEY and apikey, token does not match
+input_tokens; '() redacts nothing. TEXTS: also search strings for secrets
+(TELEMETRY-PROTOCOL:REDACT-TEXT)."
   (make-instance 'redaction-policy
                  :keys (mapcar (lambda (k) (string-downcase (string k)))
-                               keys)))
+                               keys)
+                 :texts texts))
+
+(defun %text-policy (policy)
+  "POLICY for telemetry-protocol, or NIL when it has no keys."
+  (let ((keys (redaction-policy-keys policy)))
+    (when keys
+      (telemetry-protocol:make-default-redaction-policy :patterns keys))))
 
 (defun %sensitive-key-p (key policy)
-  (let ((norm (substitute #\_ #\- (string-downcase (string key)))))
-    (some (lambda (pat)
-            (let ((p (substitute #\_ #\- (string-downcase (string pat)))))
-              (or (string= norm p)
-                  (search p norm :test #'char=))))
-          (redaction-policy-keys policy))))
+  (and (or (stringp key) (symbolp key))
+       (null (telemetry-protocol:redact-attributes (%text-policy policy) (list key t)))))
 
 (defun %secret-ref (key)
   (list :secret-ref (string-downcase (string key))))
@@ -45,6 +53,13 @@
                          (let ((k (car tail)))
                            (or (stringp k) (symbolp k)))))))
 
+(defun %secret-entry-p (policy value)
+  "True for an alist entry under a sensitive key: (key . x) or (key x)."
+  (destructuring-bind (key . rest) value
+    (and rest key
+         (or (atom rest) (null (cdr rest)))
+         (%sensitive-key-p key policy))))
+
 (defun %redact-tree (policy value)
   (cond
     ((hash-table-p value)
@@ -53,14 +68,21 @@
                   (setf (gethash k out) (%redact-value policy k v)))
                 value)
        out))
+    ((%already-secret-ref-p value) value)
     ((and (consp value) (%plist-p value)
           (or (keywordp (first value)) (stringp (first value))))
      (loop for (k v) on value by #'cddr
            collect k collect (%redact-value policy k v)))
+    ((and (consp value) (%secret-entry-p policy value))
+     (cons (car value) (%secret-ref (car value))))
     ((consp value)
      (cons (%redact-tree policy (car value))
            (%redact-tree policy (cdr value))))
-    ((and (vectorp value) (not (stringp value)))
+    ((stringp value)
+     (if (redaction-policy-texts policy)
+         (telemetry-protocol:redact-text (%text-policy policy) value)
+         value))
+    ((vectorp value)
      (map 'vector (lambda (x) (%redact-tree policy x)) value))
     (t value)))
 
@@ -84,6 +106,20 @@
 
 (defmethod redact-event ((policy redaction-policy) (event task-completed))
   (setf (event-result event) (%redact-tree policy (event-result event)))
+  event)
+
+(defmethod redact-event ((policy redaction-policy) (event task-failed))
+  (setf (event-reason event) (%redact-tree policy (event-reason event)))
+  event)
+
+(defmethod redact-event ((policy redaction-policy) (event job-transition))
+  (setf (job-transition-reason event)
+        (%redact-tree policy (job-transition-reason event)))
+  event)
+
+(defmethod redact-event ((policy redaction-policy) (event job-progress))
+  (setf (job-progress-message event)
+        (%redact-tree policy (job-progress-message event)))
   event)
 
 (defmethod redact-event ((policy redaction-policy) (event children-joined))
