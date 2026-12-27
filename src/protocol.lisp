@@ -702,11 +702,17 @@ WITH-STEP-SCOPE / WITH-DURABLE-TASK."
     (datetime-protocol:make-instant (- ut +universal-unix-offset+))
     datetime-protocol:+utc+)))
 
-(defun %moment-universal (moment)
+(defun %instant-universal (instant)
+  "The first whole second at or after INSTANT, in universal time. Rounding down
+would fire before the event, and the search from there would find it again."
   (+ +universal-unix-offset+
-     (datetime-protocol:instant-seconds
-      (datetime-protocol:zoned-moment-to-instant
-       (datetime-protocol:moment-in-zone moment datetime-protocol:+utc+)))))
+     (datetime-protocol:instant-seconds instant)
+     (if (plusp (datetime-protocol:instant-nanos instant)) 1 0)))
+
+(defun %moment-universal (moment)
+  (%instant-universal
+   (datetime-protocol:zoned-moment-to-instant
+    (datetime-protocol:moment-in-zone moment datetime-protocol:+utc+))))
 
 (defun %datetime-next-fire (spec last-fire)
   "Next fire of datetime-protocol schedule SPEC after LAST-FIRE, in universal
@@ -715,8 +721,7 @@ WITH-STEP-SCOPE / WITH-DURABLE-TASK."
   (let ((occ (datetime-protocol:next-occurrence spec (%universal-moment last-fire))))
     (etypecase occ
       (null nil)
-      (datetime-protocol:instant
-       (+ +universal-unix-offset+ (datetime-protocol:instant-seconds occ)))
+      (datetime-protocol:instant (%instant-universal occ))
       (datetime-protocol:moment (%moment-universal occ))
       (datetime-protocol:date
        (%moment-universal (datetime-protocol:make-moment occ)))
