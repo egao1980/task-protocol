@@ -245,12 +245,12 @@
     (ok (typep c 'task-protocol:task-error))))
 
 (deftest retry-policy-backoff-waits
-  ;; #24
+  ;; #24. The bound is below the backoff: Windows measures in ticks of 16 ms.
   (let ((start (get-internal-real-time)))
     (ok (eql 2 (%failing-step (task-protocol:make-retry-policy :max-attempts 2
                                                                :backoff-seconds 1/5))))
     (ok (>= (/ (- (get-internal-real-time) start) internal-time-units-per-second)
-            1/5)
+            3/20)
         "one backoff before the second attempt")))
 
 (defun %json-step (result)
