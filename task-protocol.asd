@@ -1,5 +1,5 @@
 (defsystem "task-protocol"
-  :version "0.9.1"
+  :version "0.10.0"
   :description "CLOS durable-task journal protocol for cl-stack (Temporal-shaped, not a DSL)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -72,7 +72,8 @@
                (:file "job-conditions-test")
                (:file "job-retention-test")
                (:file "queue-test")
-               (:file "review-fixes-test"))
+               (:file "review-fixes-test")
+               (:file "journal-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
