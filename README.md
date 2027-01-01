@@ -161,6 +161,29 @@ family (`logic-protocol`) later.
   It is a generic function every journal backend implements, with no default method. The in-memory journal keeps the numbering even when nothing is left: sequence numbers are not reused.
 - `journal-task-ids` lists only tasks that have events.
 
+## 0.10.1: redaction loses no list elements (#40)
+
+`("plan" "secrets/k" "best")` was journaled as `("plan" "secrets/k" (:secret-ref "secrets/k"))`: the name after one with "secret" in it was gone.
+
+**Events written before 0.10.1 have lost that element for good.** The journal holds only the reference; upgrading does not bring the element back.
+
+What counts as a key, so that its value becomes `(:secret-ref "<key>")` in the same place (lengths stay, `(password "p1")` included):
+
+| Shape | Decision |
+|---|---|
+| hash table | every key |
+| plist, also after other elements: `(:write "secret" v)` | every second element |
+| pair `(key . atom)`, entry `(key value)` | the key |
+| keyword before a value that is no keyword | a key anywhere, in a list of odd length too: `(:password "p1" 3)` |
+| command-line flag before a string, `"--password" "p1"` | a key anywhere in a list |
+| list of odd length, all strings or all symbols | names: nothing else is hidden |
+| list of even length, all strings: `("secret" "best")` | can be a plist or names, nothing tells: **hidden** |
+| vector | no keys; its elements are redacted one by one |
+
+Names that must survive whatever their number go in a vector: `#("secret" "best")`.
+
+A text that holds a secret in the place of a key (`("password=p1" "x")`) is now redacted as well.
+
 ## 0.8.0: the journal keeps no secrets
 
 - **Keys (#33).** `make-redaction-policy` uses [redaction-protocol](https://github.com/egao1980/redaction-protocol)'s key patterns: `apiKey`, `token`, `accessToken`, `cookie`, `passwd`, `credential`, ... are redacted too. `input_tokens` stays. Alist entries `(key . value)` are covered.

@@ -1,5 +1,5 @@
 (defsystem "task-protocol"
-  :version "0.10.0"
+  :version "0.10.1"
   :description "CLOS durable-task journal protocol for cl-stack (Temporal-shaped, not a DSL)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -73,6 +73,7 @@
                (:file "job-retention-test")
                (:file "queue-test")
                (:file "review-fixes-test")
+               (:file "redaction-test")
                (:file "journal-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
