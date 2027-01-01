@@ -161,28 +161,30 @@ family (`logic-protocol`) later.
   It is a generic function every journal backend implements, with no default method. The in-memory journal keeps the numbering even when nothing is left: sequence numbers are not reused.
 - `journal-task-ids` lists only tasks that have events.
 
-## 0.10.1: redaction loses no list elements (#40)
+## 0.10.2: what can't be told apart is hidden (#42)
 
-`("plan" "secrets/k" "best")` was journaled as `("plan" "secrets/k" (:secret-ref "secrets/k"))`: the name after one with "secret" in it was gone.
+**0.10.1 showed secrets that 0.10.0 hid.** It took a list of odd length, all strings or all symbols, for names and kept it: `("login" "password" "p1")` was journaled with `"p1"`. Upgrade from 0.10.1. Journals written with it can hold such values; the upgrade does not remove them.
 
-**Events written before 0.10.1 have lost that element for good.** The journal holds only the reference; upgrading does not bring the element back.
-
-What counts as a key, so that its value becomes `(:secret-ref "<key>")` in the same place (lengths stay, `(password "p1")` included):
+What counts as a key, so that its value becomes `(:secret-ref "<key>")` in the same place (the length of a list stays):
 
 | Shape | Decision |
 |---|---|
+| list of only strings or only symbols, any length | names or keys with values, nothing tells: the element after **every** sensitive one is **hidden** |
+| vector | names: no keys, all elements are kept; each is redacted by itself |
 | hash table | every key |
 | plist, also after other elements: `(:write "secret" v)` | every second element |
 | pair `(key . atom)`, entry `(key value)` | the key |
 | keyword before a value that is no keyword | a key anywhere, in a list of odd length too: `(:password "p1" 3)` |
 | command-line flag before a string, `"--password" "p1"` | a key anywhere in a list |
-| list of odd length, all strings or all symbols | names: nothing else is hidden |
-| list of even length, all strings: `("secret" "best")` | can be a plist or names, nothing tells: **hidden** |
-| vector | no keys; its elements are redacted one by one |
 
-Names that must survive whatever their number go in a vector: `#("secret" "best")`.
+- **Write names as a vector.** `#("plan" "secrets/k" "best")` is kept whole. As a list, `("plan" "secrets/k" "best")` loses `"best"`. An element that is itself structured, `#("a" (:token "t1"))`, still has its secret hidden, and so has a text such as `"password=p1"`.
+- **Never put a command line or keys with values in a vector.** `#("--password" "p1")` and `#("password" "p1")` are journaled as they are, with `p1`. JSON arrays decode to vectors: turn one that holds such data into a list first.
+- **A plist of only symbols is such a list too.** `(:key :token :value nil)` loses `:value`. Put something that is no symbol in it when a value can be a sensitive name.
+- A hidden element can be the secret itself, so no reference made from the list it is in names it: `("password" "my-secret" "x")` gives `(:secret-ref "password")` twice.
 
-A text that holds a secret in the place of a key (`("password=p1" "x")`) is now redacted as well.
+0.10.0 also lost names, in lists of any length (#40): `("plan" "secrets/k" "best")` was journaled without `"best"`. An element lost by any version is gone; the journal holds only the reference.
+
+A text that holds a secret in the place of a key (`("password=p1" "x")`) is redacted as well (0.10.1).
 
 ## 0.8.0: the journal keeps no secrets
 

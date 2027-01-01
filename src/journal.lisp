@@ -51,15 +51,14 @@ strings for secrets (REDACTION-PROTOCOL:REDACT-TEXT)."
                          (let ((k (car tail)))
                            (or (stringp k) (symbolp k) (%already-secret-ref-p k)))))))
 
-(defun %name-list-p (list)
-  "True for a proper list of odd length that is all strings or all symbols,
-   besides what is hidden already: names. No plist has this shape, nor has an
-   operator with a plist after it."
-  (and (null (cdr (last list)))
-       (oddp (length list))
-       (flet ((all (type)
-                (every (lambda (x) (or (typep x type) (%already-secret-ref-p x))) list)))
-         (or (all 'string) (all 'symbol)))))
+(defun %uniform-list-p (list)
+  "True for a list that is all strings or all symbols, besides what is hidden
+   already: names, or keys with their values. Nothing in it tells which (#42)."
+  (flet ((all (type)
+           (loop for tail = list then (cdr tail)
+                 while (consp tail)
+                 always (or (typep (car tail) type) (%already-secret-ref-p (car tail))))))
+    (or (all 'string) (all 'symbol))))
 
 (defun %plist-start-p (policy tail whole)
   "Does a plist start at TAIL? With a keyword or a sensitive key, \"secret\" or
@@ -80,22 +79,23 @@ strings for secrets (REDACTION-PROTOCOL:REDACT-TEXT)."
                 (notany (lambda (c) (find c '(#\= #\Space #\Tab #\Newline))) key)))
        (%sensitive-key-p key policy value)))
 
-(defun %redact-list (policy list)
+(defun %redact-list-once (policy list)
   "LIST, a cons, with the value of each sensitive key replaced in its place, so
    the length stays. A key is
-   - every second element of a plist, which can follow other elements. A list of
-     strings of even length can be a plist or names: it is taken for a plist;
+   - in a list of only strings or only symbols (%UNIFORM-LIST-P), every element.
+     Names that must stay go in a vector (#42);
+   - every second element of a plist, which can follow other elements;
    - a keyword before a value, or a command-line flag, anywhere (%LONE-KEY-P);
-   - the car of a pair with an atom.
-   In a list of names (%NAME-LIST-P) only flags and keywords count (#40)."
-  (loop with names = (%name-list-p list)
+   - the car of a pair with an atom."
+  (loop with uniform = (%uniform-list-p list)
         with plist = nil and key-place = nil
         with key = nil and hide = nil   ; HIDE: the next element is the value of KEY
         with out = '()
         with tail = list
-        do (when (or (atom tail) (and (not plist) (%already-secret-ref-p tail)))
+        do (when (or (atom tail)
+                     (and (not plist) (not uniform) (%already-secret-ref-p tail)))
              (return (nreconc out (if (consp tail) tail (%redact-tree policy tail)))))
-           (when (and (not plist) (not names) (%plist-start-p policy tail (eq tail list)))
+           (when (and (not plist) (not uniform) (%plist-start-p policy tail (eq tail list)))
              (setf plist t key-place t))
            (destructuring-bind (item . rest) tail
              (push (cond ((not hide) (%redact-tree policy item))
@@ -103,15 +103,28 @@ strings for secrets (REDACTION-PROTOCOL:REDACT-TEXT)."
                          (t (%secret-ref policy key)))
                    out)
              (when (and rest (atom rest))
-               (return (nreconc out (%redact-value policy item rest))))
-             (setf key item
-                   ;; a hidden item can be a key too: "--password" "--token" "t1"
-                   hide (and rest
-                             (or (and key-place (%sensitive-key-p item policy (first rest)))
-                                 (and (or (not plist) (stringp item))
-                                      (%lone-key-p policy item (first rest)))))
+               (return (nreconc out (if (and hide (%sensitive-key-p item policy rest))
+                                        (%secret-ref policy key)
+                                        (%redact-value policy item rest)))))
+             ;; a hidden item can be a key too, "--password" "--token" "t1", or
+             ;; the secret itself: what follows it keeps the KEY shown before
+             (unless hide (setf key item))
+             (setf hide (and rest
+                             (if uniform
+                                 (%sensitive-key-p item policy (first rest))
+                                 (or (and key-place (%sensitive-key-p item policy (first rest)))
+                                     (and (or (not plist) (stringp item))
+                                          (%lone-key-p policy item (first rest))))))
                    key-place (and plist (not key-place))
                    tail rest))))
+
+(defun %redact-list (policy list)
+  "%REDACT-LIST-ONCE, and once more when what it hid leaves only strings or only
+   symbols: a second redaction of the result must change nothing."
+  (let ((out (%redact-list-once policy list)))
+    (if (and (not (%uniform-list-p list)) (%uniform-list-p out))
+        (%redact-list-once policy out)
+        out)))
 
 (defun %redact-tree (policy value)
   (cond
