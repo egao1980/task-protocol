@@ -22,8 +22,14 @@ strings for secrets (REDACTION-PROTOCOL:REDACT-TEXT)."
        (redaction-protocol:secret-key-p key :patterns (redaction-policy-keys policy)
                                             :value value)))
 
-(defun %secret-ref (key)
-  (list :secret-ref (string-downcase (string key))))
+(defun %redact-text (policy text)
+  (if (redaction-policy-texts policy)
+      (redaction-protocol:redact-text text :patterns (redaction-policy-keys policy))
+      text))
+
+(defun %secret-ref (policy key)
+  "What stands in place of the value of KEY. KEY can be a text that holds a secret."
+  (list :secret-ref (%redact-text policy (string-downcase (string key)))))
 
 (defun %already-secret-ref-p (value)
   (and (consp value)
@@ -32,25 +38,80 @@ strings for secrets (REDACTION-PROTOCOL:REDACT-TEXT)."
 (defun %redact-value (policy key value)
   (cond
     ((%already-secret-ref-p value) value)
-    ((%sensitive-key-p key policy value) (%secret-ref key))
+    ((%sensitive-key-p key policy value) (%secret-ref policy key))
     (t (%redact-tree policy value))))
 
 (defun %plist-p (list)
-  "T when LIST is a proper list of even length whose keys are symbols or
-   strings. Dotted lists (alist entries) are not plists (#21)."
+  "T when LIST is a proper list of even length whose keys are symbols, strings
+   or hidden already. Dotted lists (alist entries) are not plists (#21)."
   (and (listp list)
        (loop for tail on list by #'cddr
              always (and (consp (cdr tail))
                          (listp (cddr tail))
                          (let ((k (car tail)))
-                           (or (stringp k) (symbolp k)))))))
+                           (or (stringp k) (symbolp k) (%already-secret-ref-p k)))))))
 
-(defun %secret-entry-p (policy value)
-  "True for an alist entry under a sensitive key: (key . x) or (key x)."
-  (destructuring-bind (key . rest) value
-    (and rest key
-         (or (atom rest) (null (cdr rest)))
-         (%sensitive-key-p key policy rest))))
+(defun %name-list-p (list)
+  "True for a proper list of odd length that is all strings or all symbols,
+   besides what is hidden already: names. No plist has this shape, nor has an
+   operator with a plist after it."
+  (and (null (cdr (last list)))
+       (oddp (length list))
+       (flet ((all (type)
+                (every (lambda (x) (or (typep x type) (%already-secret-ref-p x))) list)))
+         (or (all 'string) (all 'symbol)))))
+
+(defun %plist-start-p (policy tail whole)
+  "Does a plist start at TAIL? With a keyword or a sensitive key, \"secret\" or
+   password; with another string only when TAIL is the WHOLE list."
+  (let ((key (first tail)))
+    (and (consp (rest tail))
+         (or (keywordp key)
+             (and whole (stringp key))
+             (%sensitive-key-p key policy (second tail)))
+         (%plist-p tail))))
+
+(defun %lone-key-p (policy key value)
+  "Is KEY sensitive outside of a plist? A keyword before something that is no
+   keyword, and a command-line flag: \"--password\" \"p1\"."
+  (and (or (and (keywordp key) (not (keywordp value)))
+           (and (stringp key) (stringp value)
+                (plusp (length key)) (char= #\- (char key 0))
+                (notany (lambda (c) (find c '(#\= #\Space #\Tab #\Newline))) key)))
+       (%sensitive-key-p key policy value)))
+
+(defun %redact-list (policy list)
+  "LIST, a cons, with the value of each sensitive key replaced in its place, so
+   the length stays. A key is
+   - every second element of a plist, which can follow other elements. A list of
+     strings of even length can be a plist or names: it is taken for a plist;
+   - a keyword before a value, or a command-line flag, anywhere (%LONE-KEY-P);
+   - the car of a pair with an atom.
+   In a list of names (%NAME-LIST-P) only flags and keywords count (#40)."
+  (loop with names = (%name-list-p list)
+        with plist = nil and key-place = nil
+        with key = nil and hide = nil   ; HIDE: the next element is the value of KEY
+        with out = '()
+        with tail = list
+        do (when (or (atom tail) (and (not plist) (%already-secret-ref-p tail)))
+             (return (nreconc out (if (consp tail) tail (%redact-tree policy tail)))))
+           (when (and (not plist) (not names) (%plist-start-p policy tail (eq tail list)))
+             (setf plist t key-place t))
+           (destructuring-bind (item . rest) tail
+             (push (cond ((not hide) (%redact-tree policy item))
+                         ((%already-secret-ref-p item) item)
+                         (t (%secret-ref policy key)))
+                   out)
+             (when (and rest (atom rest))
+               (return (nreconc out (%redact-value policy item rest))))
+             (setf key item
+                   ;; a hidden item can be a key too: "--password" "--token" "t1"
+                   hide (and rest
+                             (or (and key-place (%sensitive-key-p item policy (first rest)))
+                                 (and (or (not plist) (stringp item))
+                                      (%lone-key-p policy item (first rest)))))
+                   key-place (and plist (not key-place))
+                   tail rest))))
 
 (defun %redact-tree (policy value)
   (cond
@@ -61,19 +122,8 @@ strings for secrets (REDACTION-PROTOCOL:REDACT-TEXT)."
                 value)
        out))
     ((%already-secret-ref-p value) value)
-    ((and (consp value) (%plist-p value)
-          (or (keywordp (first value)) (stringp (first value))))
-     (loop for (k v) on value by #'cddr
-           collect k collect (%redact-value policy k v)))
-    ((and (consp value) (%secret-entry-p policy value))
-     (cons (car value) (%secret-ref (car value))))
-    ((consp value)
-     (cons (%redact-tree policy (car value))
-           (%redact-tree policy (cdr value))))
-    ((stringp value)
-     (if (redaction-policy-texts policy)
-         (redaction-protocol:redact-text value :patterns (redaction-policy-keys policy))
-         value))
+    ((consp value) (%redact-list policy value))
+    ((stringp value) (%redact-text policy value))
     ((vectorp value)
      (map 'vector (lambda (x) (%redact-tree policy x)) value))
     (t value)))
