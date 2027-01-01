@@ -37,7 +37,7 @@ Core `:depends-on ("datetime-protocol" "serdes-protocol")`. Events serialize as 
 | Governance | `compact-journal`, `retention-policy`, `redact-event` / `make-redaction-policy` (A7 reuses the policy) |
 | Runtime | `runtime-transition` / `journal-runtime-transition` — execution-plane phases; does not mutate durable-task status. Secret refs only. |
 
-In-memory backend: `in-memory-journal`, hash table of task-id → event list.
+In-memory backend: `in-memory-journal`, hash table of task-id → event list, under its own lock: several threads may append, read and delete (0.10.0).
 
 Conditions: `task-error`, `task-replay-divergence` (`journal-hash` slot), `task-serialization-error`, `task-timeout`, `task-unknown-codec`. Restarts: `retry-step`, `skip-step`, `abort-task`, plus `use-value` on serialization and unknown codecs.
 
@@ -145,6 +145,21 @@ ECL, ABCL); the tests start their threads with it too.
 The job state machine is one data table behind
 `job-transition-allowed-p`, kept minimal so it can move to the logic
 family (`logic-protocol`) later.
+
+## 0.10.0: appends from several threads, dropping old events (#38)
+
+- **Lost events.** `append-event` on one `in-memory-journal` from several threads lost events without an error (4 threads × 300 appends kept 543 to 744 of 1200). The journal now takes its own lock; all 1200 are there, numbered 1 to 1200.
+- **Append cost.** An append no longer copies the task's history: 20000 appends to one task take 8 ms (were 1089 ms), 200000 take 104 ms.
+- **`(delete-task-events-before journal task seq)`** → the number of events removed. Removes the events of `task` (a durable task or a task id) whose `event-seq` is below `seq`, in one atomic step. Events at and above `seq` keep their order and numbers, and the next event is numbered above them. Idempotent. For a caller that writes its own snapshot event: append the snapshot, then pass its `event-seq`.
+
+  ```lisp
+  (let ((snapshot (stack-task:append-event journal my-snapshot-event)))
+    (stack-task:delete-task-events-before journal "task-1"
+                                          (stack-task:event-seq snapshot)))
+  ```
+
+  It is a generic function every journal backend implements, with no default method. The in-memory journal keeps the numbering even when nothing is left: sequence numbers are not reused.
+- `journal-task-ids` lists only tasks that have events.
 
 ## 0.8.0: the journal keeps no secrets
 

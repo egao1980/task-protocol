@@ -283,6 +283,7 @@
            #:make-step-scope
            #:with-step-scope
            #:call-with-step-scope
-           #:consume-recorded-step))
+           #:consume-recorded-step
+           #:delete-task-events-before))
 
 (in-package #:task-protocol)

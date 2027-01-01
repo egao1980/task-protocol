@@ -116,6 +116,19 @@ STEP-SCOPE / WITH-STEP-SCOPE / CONSUME-RECORDED-STEP (0.7.0).")
     from JOURNAL; TASK is then unknown to JOURNAL-TASK-IDS. Idempotent.
     → the number of events removed."))
 
+(defgeneric delete-task-events-before (journal task seq)
+  (:documentation "Remove the events of TASK (a durable task or a task id)
+    whose EVENT-SEQ is below the integer SEQ, in one atomic step: an
+    APPEND-EVENT running beside it is neither lost nor removed, and a reader
+    sees the journal before or after it, never between. Events at and above
+    SEQ keep their order and their numbers, events of other tasks are
+    untouched, and the next appended event is numbered above the ones that
+    stay. Idempotent. → the number of events removed.
+
+    For a caller that writes its own snapshot event: append the snapshot,
+    then pass its EVENT-SEQ. Every journal backend implements this; there is
+    no default method."))
+
 (defgeneric journal-redaction-policy (journal)
   (:method (journal) (declare (ignore journal)) *redaction-policy*))
 

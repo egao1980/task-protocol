@@ -199,16 +199,67 @@ strings for secrets (REDACTION-PROTOCOL:REDACT-TEXT)."
            (setf (gethash class counts) (1+ n))))))
     kept))
 
+(defstruct (%task-log (:constructor %make-task-log ()))
+  "One task's events in an IN-MEMORY-JOURNAL: HEAD is the oldest-first list,
+   TAIL its last cons (so an append does not walk or copy the history),
+   LAST-SEQ the EVENT-SEQ of the last event added, kept when the list is
+   emptied so that numbers are not reused."
+  (head '() :type list)
+  (tail '() :type list)
+  (last-seq nil))
+
 (defclass in-memory-journal ()
-  ((events :initarg :events :accessor in-memory-journal-table
+  ((events :accessor in-memory-journal-table
            :initform (make-hash-table :test #'equal)
-           :documentation "task-id → oldest-first event list")
+           :documentation "task-id → %TASK-LOG. Read and written under LOCK.")
+   (lock :reader in-memory-journal-lock
+         :initform (stack-concurrency:make-lock :name "task-protocol journal")
+         :documentation "Held for each read and change of EVENTS, so appends
+           from several threads lose nothing (#38). Not recursive: nothing
+           run under it calls back into the journal.")
    (redaction-policy :initarg :redaction-policy
                      :accessor journal-redaction-policy
                      :initform (make-redaction-policy))
    (retention-policy :initarg :retention-policy
                      :accessor journal-retention-policy
                      :initform nil)))
+
+(defmacro %with-journal-lock ((journal) &body body)
+  `(stack-concurrency:with-lock ((in-memory-journal-lock ,journal)) ,@body))
+
+(defun %log-events (journal task-id)
+  "The oldest-first event list of TASK-ID, not copied. Call under the lock."
+  (let ((log (gethash task-id (in-memory-journal-table journal))))
+    (and log (%task-log-head log))))
+
+(defun %log-set-events (journal task-id events)
+  "Make EVENTS (a list the log may keep and extend) the events of TASK-ID.
+   Call under the lock. → the log."
+  (let* ((table (in-memory-journal-table journal))
+         (log (or (gethash task-id table)
+                  (setf (gethash task-id table) (%make-task-log))))
+         (tail (last events)))
+    (setf (%task-log-head log) events
+          (%task-log-tail log) tail)
+    (when tail
+      (setf (%task-log-last-seq log) (event-seq (car tail))))
+    log))
+
+(defun %log-push (journal task-id event)
+  "Add EVENT as the newest event of TASK-ID, numbering it when it has no
+   EVENT-SEQ. Constant time. Call under the lock. → EVENT."
+  (let* ((table (in-memory-journal-table journal))
+         (log (or (gethash task-id table)
+                  (setf (gethash task-id table) (%make-task-log))))
+         (cell (list event)))
+    (unless (event-seq event)
+      (setf (event-seq event) (1+ (or (%task-log-last-seq log) 0))))
+    (if (%task-log-tail log)
+        (setf (cdr (%task-log-tail log)) cell)
+        (setf (%task-log-head log) cell))
+    (setf (%task-log-tail log) cell
+          (%task-log-last-seq log) (event-seq event))
+    event))
 
 (defun in-memory-journal-p (x)
   (typep x 'in-memory-journal))
@@ -225,11 +276,18 @@ strings for secrets (REDACTION-PROTOCOL:REDACT-TEXT)."
 (defun copy-in-memory-journal (journal)
   (let ((copy (make-in-memory-journal
                :redaction-policy (journal-redaction-policy journal)
-               :retention-policy (journal-retention-policy journal))))
-    (maphash (lambda (id evs)
-               (setf (gethash id (in-memory-journal-table copy))
-                     (mapcar #'copy-event evs)))
-             (in-memory-journal-table journal))
+               :retention-policy (journal-retention-policy journal)))
+        (logs '()))
+    (%with-journal-lock (journal)
+                        (maphash (lambda (id log)
+                                   (push (list id
+                                               (mapcar #'copy-event (%task-log-head log))
+                                               (%task-log-last-seq log))
+                                         logs))
+                                 (in-memory-journal-table journal)))
+    (loop for (id events last-seq) in logs
+          do (let ((log (%log-set-events copy id events)))
+               (setf (%task-log-last-seq log) last-seq)))
     copy))
 
 (defun %task-id (task)
@@ -238,27 +296,38 @@ strings for secrets (REDACTION-PROTOCOL:REDACT-TEXT)."
       task))
 
 (defmethod journal-events ((journal in-memory-journal) task)
-  (copy-list (gethash (%task-id task) (in-memory-journal-table journal))))
+  (let ((id (%task-id task)))
+    (%with-journal-lock (journal)
+                        (copy-list (%log-events journal id)))))
 
 (defmethod delete-task-events ((journal in-memory-journal) task)
-  (let* ((id (%task-id task))
-         (n (length (gethash id (in-memory-journal-table journal)))))
-    (remhash id (in-memory-journal-table journal))
-    n))
+  (let ((id (%task-id task)))
+    (%with-journal-lock (journal)
+                        (let ((n (length (%log-events journal id))))
+                          (remhash id (in-memory-journal-table journal))
+                          n))))
+
+(defmethod delete-task-events-before ((journal in-memory-journal) task seq)
+  (check-type seq integer)
+  (let ((id (%task-id task)))
+    (%with-journal-lock (journal)
+                        (let* ((events (%log-events journal id))
+                               (kept (remove-if (lambda (event) (< (event-seq event) seq))
+                                                events))
+                               (removed (- (length events) (length kept))))
+                          (when (plusp removed)
+                            ;; The log stays, with its LAST-SEQ, when nothing is kept.
+                            (%log-set-events journal id kept))
+                          removed))))
 
 (defmethod journal-task-ids ((journal in-memory-journal))
   (let ((ids '()))
-    (maphash (lambda (k v)
-               (declare (ignore v))
-               (push k ids))
-             (in-memory-journal-table journal))
+    (%with-journal-lock (journal)
+                        (maphash (lambda (id log)
+                                   (when (%task-log-head log)
+                                     (push id ids)))
+                                 (in-memory-journal-table journal)))
     (nreverse ids)))
-
-(defun %next-seq (journal task-id)
-  (let ((events (gethash task-id (in-memory-journal-table journal))))
-    (if events
-        (1+ (or (event-seq (car (last events))) (length events)))
-        1)))
 
 (defun %stamp-event (event)
   (flet ((task-slot (reader)
@@ -295,24 +364,16 @@ strings for secrets (REDACTION-PROTOCOL:REDACT-TEXT)."
     (unless id
       (error 'task-error :message "event has no task-id"))
     (setf (event-task-id event) id)
-    (unless (event-seq event)
-      (setf (event-seq event) (%next-seq journal id)))
-    (setf (gethash id (in-memory-journal-table journal))
-          (append (gethash id (in-memory-journal-table journal))
-                  (list event)))
-    event))
+    (%with-journal-lock (journal)
+                        (%log-push journal id event))))
 
 (defmethod import-events ((journal in-memory-journal) events)
   (dolist (event events journal)
-    (let* ((e (if (typep event 'task-event)
-                     (copy-event event)
-                     (decode-event event)))
-           (id (event-task-id e)))
-      (unless (event-seq e)
-        (setf (event-seq e) (%next-seq journal id)))
-      (setf (gethash id (in-memory-journal-table journal))
-            (append (gethash id (in-memory-journal-table journal))
-                    (list e))))))
+    (let ((e (if (typep event 'task-event)
+                 (copy-event event)
+                 (decode-event event))))
+      (%with-journal-lock (journal)
+                          (%log-push journal (event-task-id e) e)))))
 
 (defmethod journal-hash (journal task)
   (let ((s (with-output-to-string (o)
@@ -395,22 +456,23 @@ strings for secrets (REDACTION-PROTOCOL:REDACT-TEXT)."
           acc))))
 
 (defmethod compact-journal ((journal in-memory-journal) task)
-  (let* ((id (%task-id task))
-         (all (gethash id (in-memory-journal-table journal)))
-         (filtered (%apply-retention all (journal-retention-policy journal)))
-         (snap (make-instance 'journal-snapshot
-                              :task-id id
-                              :status (durable-task-status task)
-                              :result (durable-task-result task)
-                              :steps (%snapshot-steps task filtered)
-                              :receipts (%snapshot-receipts task filtered)
-                              :started-at (durable-task-started-at task)
-                              :event-count (length all))))
-    (redact-event (journal-redaction-policy journal) snap)
-    (setf (event-seq snap) (1+ (or (and (car (last filtered))
-                                        (event-seq (car (last filtered))))
-                                   0)))
-    (setf (gethash id (in-memory-journal-table journal)) (list snap))
-    snap))
+  (let ((id (%task-id task)))
+    (%with-journal-lock (journal)
+                        (let* ((all (%log-events journal id))
+                               (filtered (%apply-retention all (journal-retention-policy journal)))
+                               (snap (make-instance 'journal-snapshot
+                                                    :task-id id
+                                                    :status (durable-task-status task)
+                                                    :result (durable-task-result task)
+                                                    :steps (%snapshot-steps task filtered)
+                                                    :receipts (%snapshot-receipts task filtered)
+                                                    :started-at (durable-task-started-at task)
+                                                    :event-count (length all))))
+                          (redact-event (journal-redaction-policy journal) snap)
+                          (setf (event-seq snap) (1+ (or (and (car (last filtered))
+                                                              (event-seq (car (last filtered))))
+                                                         0)))
+                          (%log-set-events journal id (list snap))
+                          snap))))
 
 (setf *redaction-policy* (make-redaction-policy))
